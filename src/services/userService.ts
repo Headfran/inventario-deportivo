@@ -14,7 +14,7 @@ import { AppUser, UserRole } from '../types/user';
 const USERS_COLLECTION = 'users';
 
 const OWNER_EMAILS: string[] = [
-  'vendedor@gmail.com',
+  'jesusduque762@gmail.com',
 ];
 
 const resolveRole = (email: string): UserRole => {
