@@ -150,8 +150,20 @@ export const fetchPublicProducts = async (options?: {
 // ─── 1. FUNCIONES DE VERSIÓN DEL CATÁLOGO ───
 export const bumpCatalogVersion = async () => {
   const ref = doc(db, SETTINGS_COLLECTION, CATALOG_META_DOC);
-  // Usamos Date.now() para que coincida con el reloj del cliente y no haya desfases
-  await setDoc(ref, { lastUpdate: Date.now() }, { merge: true });
+  // Formato numérico uniforme y MONOTÓNICO: aunque el reloj de un dispositivo
+  // esté atrasado, la versión nunca retrocede.
+  try {
+    await runTransaction(db, async (transaction) => {
+      const snap = await transaction.get(ref);
+      const current = snap.exists() ? Number(snap.data().lastUpdate) || 0 : 0;
+      const next = Math.max(Date.now(), current + 1);
+      transaction.set(ref, { lastUpdate: next }, { merge: true });
+    });
+  } catch (error) {
+    // Si no hay red, `setDoc` queda en la cola offline y no tumba la operación
+    // de inventario que ya se guardó localmente.
+    await setDoc(ref, { lastUpdate: Date.now() }, { merge: true });
+  }
 };
 
 export const getCatalogVersion = async (fromServer = false): Promise<number> => {
@@ -172,9 +184,14 @@ export const subscribeToCatalogVersion = (callback: (version: number) => void) =
 };
 
 // ─── 2. FUNCIÓN DELTA ───
+// Margen de seguridad para relojes de dispositivos distintos: el catálogo
+// público vuelve a pedir los últimos 2 minutos aunque ya los tenga en caché.
+const DELTA_SAFETY_MARGIN_MS = 120000;
+
 export const fetchProductsDelta = async (lastSyncTime: number): Promise<{ updated: Product[], deletedIds: string[] }> => {
   const col = collection(db, PRODUCTS_COLLECTION);
-  const q = query(col, where('updatedAt', '>', lastSyncTime));
+  const safeLastSync = Math.max(0, (Number(lastSyncTime) || 0) - DELTA_SAFETY_MARGIN_MS);
+  const q = query(col, where('updatedAt', '>', safeLastSync));
   const snapshot = await getDocsFromServer(q);
 
   const updated: Product[] = [];
@@ -190,6 +207,33 @@ export const fetchProductsDelta = async (lastSyncTime: number): Promise<{ update
   });
 
   return { updated, deletedIds };
+};
+
+/**
+ * Resuelve el ID real del documento de un producto a partir del ID o del SKU.
+ * Las ventas antiguas/offline pueden guardar `product.code` como productId.
+ */
+export const resolveProductDocumentId = async (idOrCode: string): Promise<string | null> => {
+  const key = String(idOrCode || '').trim();
+  if (!key) return null;
+
+  try {
+    const directSnap = await getDoc(doc(db, PRODUCTS_COLLECTION, key));
+    if (directSnap.exists()) return directSnap.id;
+  } catch {
+    /* se intenta por código */
+  }
+
+  try {
+    const byCode = await getDocs(
+      query(collection(db, PRODUCTS_COLLECTION), where('code', '==', key), limit(1))
+    );
+    if (!byCode.empty) return byCode.docs[0].id;
+  } catch {
+    /* sin coincidencia */
+  }
+
+  return null;
 };
 
 // ─── 3. NORMALIZADOR Y LISTENERS ───

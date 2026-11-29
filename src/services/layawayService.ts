@@ -14,6 +14,7 @@ import type { PaymentMethod, Sale, SaleItem } from '../types/sale';
 
 export interface LayawayItem {
   productId: string;
+  productCode?: string;
   brand: string;
   name: string;
   color: string;
@@ -37,8 +38,6 @@ export interface Layaway {
   code: string;
   createdAt: Date;
   dueDate: Date;
-  sellerId?: string;
-  sellerName?: string;
   customerName: string;
   customerPhone: string;
   items: LayawayItem[];
@@ -46,6 +45,8 @@ export interface Layaway {
   totalPaid: number;
   balanceRemaining: number;
   status: 'active' | 'completed' | 'cancelled' | 'expired';
+  sellerId: string;
+  sellerName: string;
   payments: LayawayPayment[];
   notes?: string;
   saleId?: string;
@@ -98,6 +99,7 @@ const buildLayawaySaleItems = (items: LayawayItem[]): SaleItem[] =>
     .filter((item) => !!item.productId)
     .map((item) => ({
       productId: item.productId,
+      productCode: item.productCode || 'S/N',
       brand: item.brand || 'Genérico',
       name: item.name || 'Prenda',
       color: item.color || '',
@@ -224,8 +226,8 @@ export const subscribeToLayaways = (callback: (layaways: Layaway[]) => void) => 
 export const createLayaway = async (data: {
   customerName: string;
   customerPhone: string;
-  sellerId?: string;
-  sellerName?: string;
+  sellerId: string;
+  sellerName: string;
   items: LayawayItem[];
   initialPaymentAmount: number;
   paymentMethod: 'efectivo' | 'pago_movil' | 'punto' | 'transferencia' | 'mixto';
@@ -254,6 +256,7 @@ export const createLayaway = async (data: {
 
   const cleanedItems: LayawayItem[] = data.items.map((i) => ({
     productId: i.productId || '',
+    productCode: i.productCode || 'S/N',
     brand: i.brand || 'Marca',
     name: i.name || 'Prenda',
     color: i.color || '',
@@ -337,7 +340,7 @@ export const createLayaway = async (data: {
     for (const [_, prod] of updatedProducts) {
       transaction.update(prod.ref, {
         variants: prod.variants,
-        updatedAt: Timestamp.now(),
+        updatedAt: Date.now(),
       });
     }
 

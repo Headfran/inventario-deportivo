@@ -492,6 +492,7 @@ const MainApp = () => {
             )}
             {safeActiveTab === 'layaways' && (
                <LayawayScreen
+                  sellers={sellers}
                   currentSellerName={user?.email || 'Vendedor'}
                   currentSellerId={user?.uid}
                />

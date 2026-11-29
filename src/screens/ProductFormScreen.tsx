@@ -61,7 +61,7 @@ interface FormErrors {
 const CATEGORIES: ProductCategory[] = [
    'Camisas', 'Camisas AAA', 'Franelillas', 'Franelillas AAA',
    'Chemises', 'Sudaderas', 'Chaquetas', 'Shorts', 'Monos',
-   'Conjuntos', 'Zapatos', 'Accesorios', 'Otros',
+   'Conjuntos', 'Zapatos Top', 'Zapatos AAA', 'Accesorios', 'Otros',
 ];
 
 const PRESET_COLORS = [
@@ -565,7 +565,14 @@ export const ProductFormScreen: React.FC<ProductFormProps> = ({
       if (saved) onClose();
    };
 
-   const availableSizes = category === 'Zapatos' ? PRESET_SIZES_SHOES : PRESET_SIZES_CLOTHING;
+   const availableSizes = category === 'Zapatos' || category === 'Zapatos Top' || category === 'Zapatos AAA'
+      ? PRESET_SIZES_SHOES
+      : PRESET_SIZES_CLOTHING;
+   // Si se edita un producto histórico con "Zapatos", se muestra esa opción
+   // sin volver a ofrecerla para productos nuevos.
+   const categoryOptions: ProductCategory[] = CATEGORIES.includes(category)
+      ? CATEGORIES
+      : [category, ...CATEGORIES];
 
    // ==========================================
    // Render
@@ -810,7 +817,7 @@ export const ProductFormScreen: React.FC<ProductFormProps> = ({
                      onScroll={(e) => setCategoryScrollX(e.nativeEvent.contentOffset.x)}
                      scrollEventThrottle={16}
                   >
-                     {CATEGORIES.map((cat) => {
+                     {categoryOptions.map((cat) => {
                         const active = category === cat;
                         return (
                            <Pressable

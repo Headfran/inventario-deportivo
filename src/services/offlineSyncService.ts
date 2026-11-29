@@ -1,8 +1,9 @@
 import {
   collection, doc, runTransaction, Timestamp,
-  query, where, getDocs,
+  query, where, getDocs, getDoc,
 } from 'firebase/firestore';
 import { db } from './firebase';
+import { bumpCatalogVersion, resolveProductDocumentId } from './productService';
 import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
@@ -215,6 +216,9 @@ const cloneVariants = (variants: any[]): any[] =>
     sizes: (variant.sizes || []).map((size: any) => ({ ...size })),
   }));
 
+const normalizeStockToken = (value: any): string =>
+  String(value ?? '').trim().toLowerCase();
+
 const writePendingSale = async (sale: PendingSale): Promise<void> => {
   if (Platform.OS === 'web') {
     try {
@@ -294,6 +298,11 @@ export const syncPendingSalesWithFirestore = async (
         const existingSnap = await getDocs(existingQuery);
 
         if (!existingSnap.empty) {
+          try {
+            await bumpCatalogVersion();
+          } catch (error) {
+            console.warn('No se pudo refrescar la versión del catálogo:', error);
+          }
           await removePendingSale(pendingSale.id);
           successCount++;
           if (onProgress) onProgress(successCount, pendingList.length);
@@ -303,91 +312,159 @@ export const syncPendingSalesWithFirestore = async (
         clientSaleId = generateClientSaleId();
       }
 
-      await runTransaction(db, async (transaction) => {
-        const saleRef = doc(db, 'sales', clientSaleId as string);
+      const saleRef = doc(db, 'sales', clientSaleId as string);
 
+      // Idempotencia barata: si la venta ya existe, no hace falta resolver productos.
+      const existingSaleSnap = await getDoc(saleRef);
+      if (existingSaleSnap.exists()) {
+        try {
+          await bumpCatalogVersion();
+        } catch (error) {
+          console.warn('No se pudo refrescar la versión del catálogo:', error);
+        }
+        await removePendingSale(pendingSale.id);
+        successCount++;
+        if (onProgress) onProgress(successCount, pendingList.length);
+        continue;
+      }
+
+      // Resolver productId histórico (ID de documento o SKU/código).
+      const rawItems = pendingSale.items || [];
+      const resolvedByRawId = new Map<string, string>();
+
+      for (const item of rawItems) {
+        const rawId = String(item.productId || item.productCode || item.code || '').trim();
+        if (!rawId) {
+          throw new StockConflictError(
+            `El artículo "${item.name}" no tiene un producto asociado.`
+          );
+        }
+        if (resolvedByRawId.has(rawId)) continue;
+
+        let resolvedId = await resolveProductDocumentId(rawId);
+        if (!resolvedId && item.productCode) {
+          resolvedId = await resolveProductDocumentId(item.productCode);
+        }
+        if (!resolvedId) {
+          throw new StockConflictError(
+            `El producto "${item.name}" ya no existe; no se puede descontar stock.`
+          );
+        }
+        resolvedByRawId.set(rawId, resolvedId);
+      }
+
+      const normalizedItems = rawItems.map((item) => ({
+        ...item,
+        productId: resolvedByRawId.get(
+          String(item.productId || item.productCode || item.code || '').trim()
+        ) as string,
+      }));
+
+      await runTransaction(db, async (transaction) => {
         // 1) Lectura de idempotencia + lecturas de productos.
         const existingById = await transaction.get(saleRef);
         if (existingById.exists()) return;
 
         const productSnaps = new Map<string, { ref: any; data: any }>();
-        for (const item of pendingSale.items) {
+        for (const item of normalizedItems) {
           if (!item.productId || productSnaps.has(item.productId)) continue;
           const productRef = doc(db, 'products', item.productId);
           const productSnap = await transaction.get(productRef);
-          if (productSnap.exists()) {
-            productSnaps.set(item.productId, {
-              ref: productRef,
-              data: productSnap.data(),
-            });
-          }
-        }
-
-        // 2) Validación estricta de stock + cálculo en memoria.
-        const updatedProducts = new Map<string, { ref: any; variants: any[] }>();
-
-        for (const item of pendingSale.items) {
-          if (!item.productId) continue;
-
-          const productInfo = productSnaps.get(item.productId);
-          if (!productInfo) {
+          if (!productSnap.exists()) {
             throw new StockConflictError(
               `El producto "${item.name}" ya no existe; no se puede sincronizar la venta.`
             );
           }
-
-          const currentVariants =
-            updatedProducts.get(item.productId)?.variants ||
-            cloneVariants(productInfo.data.variants || []);
-
-          const variant = currentVariants.find(
-            (candidate: any) =>
-              (candidate.color || '').toLowerCase().trim() ===
-              (item.color || '').toLowerCase().trim()
-          );
-
-          if (!variant) {
+          const productData = productSnap.data();
+          if (productData.deleted) {
             throw new StockConflictError(
-              `La variante "${item.color}" de "${item.name}" ya no existe.`
+              `El producto "${item.name}" está eliminado; no se puede descontar stock.`
             );
           }
+          productSnaps.set(item.productId, {
+            ref: productRef,
+            data: productData,
+          });
+        }
 
-          const size = (variant.sizes || []).find(
-            (candidate: any) =>
-              (candidate.size || '').toString().trim() ===
-              (item.size || '').toString().trim()
-          );
+        // 2) Acumular líneas repetidas antes de descontar stock.
+        const aggregated = new Map<
+          string,
+          { productId: string; color: string; size: string; quantity: number; name: string }
+        >();
 
-          if (!size) {
-            throw new StockConflictError(
-              `La talla "${item.size}" de "${item.name}" (${item.color}) ya no existe.`
-            );
-          }
-
+        for (const item of normalizedItems) {
           const quantity = Number(item.quantity) || 0;
-          const currentStock = Number(size.stock) || 0;
-
           if (quantity <= 0) {
             throw new StockConflictError(
               `Cantidad inválida para "${item.name}" (${item.color} - Talla ${item.size}).`
             );
           }
 
-          if (currentStock < quantity) {
+          const key = `${item.productId}|${normalizeStockToken(item.color)}|${normalizeStockToken(item.size)}`;
+          const current = aggregated.get(key);
+          aggregated.set(key, {
+            productId: item.productId,
+            color: item.color,
+            size: item.size,
+            quantity: (current?.quantity || 0) + quantity,
+            name: item.name,
+          });
+        }
+
+        // 3) Validación estricta de stock + cálculo en memoria.
+        const updatedProducts = new Map<string, { ref: any; variants: any[] }>();
+
+        for (const line of aggregated.values()) {
+          const productInfo = productSnaps.get(line.productId);
+          if (!productInfo) {
             throw new StockConflictError(
-              `Stock insuficiente para "${item.name}" (${item.color} - Talla ${item.size}). ` +
-              `Disponible: ${currentStock}, vendido offline: ${quantity}.`
+              `El producto "${line.name}" ya no existe; no se puede sincronizar la venta.`
             );
           }
 
-          size.stock = currentStock - quantity;
-          updatedProducts.set(item.productId, {
+          const currentVariants =
+            updatedProducts.get(line.productId)?.variants ||
+            cloneVariants(productInfo.data.variants || []);
+
+          const variant = currentVariants.find(
+            (candidate: any) =>
+              normalizeStockToken(candidate.color) === normalizeStockToken(line.color)
+          );
+
+          if (!variant) {
+            throw new StockConflictError(
+              `La variante "${line.color}" de "${line.name}" ya no existe.`
+            );
+          }
+
+          const size = (variant.sizes || []).find(
+            (candidate: any) =>
+              normalizeStockToken(candidate.size) === normalizeStockToken(line.size)
+          );
+
+          if (!size) {
+            throw new StockConflictError(
+              `La talla "${line.size}" de "${line.name}" (${line.color}) ya no existe.`
+            );
+          }
+
+          const currentStock = Number(size.stock) || 0;
+          if (currentStock < line.quantity) {
+            throw new StockConflictError(
+              `Stock insuficiente para "${line.name}" (${line.color} - Talla ${line.size}). ` +
+              `Disponible: ${currentStock}, vendido offline: ${line.quantity}.`
+            );
+          }
+
+          size.stock = currentStock - line.quantity;
+          updatedProducts.set(line.productId, {
             ref: productInfo.ref,
             variants: currentVariants,
           });
         }
 
-        // 3) Escrituras: productos, venta.
+        // 4) Escrituras: productos y venta.
         for (const [, product] of updatedProducts) {
           transaction.update(product.ref, {
             variants: product.variants,
@@ -411,7 +488,7 @@ export const syncPendingSalesWithFirestore = async (
             sellerName: pendingSale.sellerName || 'Vendedor',
             customerName: pendingSale.customerName || 'Cliente General',
             customerPhone: pendingSale.customerPhone || '',
-            items: pendingSale.items,
+            items: normalizedItems,
             subtotal: Number(pendingSale.subtotal) || 0,
             discount: Number(pendingSale.discount) || 0,
             total: Number(pendingSale.total) || 0,
@@ -432,6 +509,8 @@ export const syncPendingSalesWithFirestore = async (
         );
       });
 
+      // Mismo aviso de versión que una venta online.
+      await bumpCatalogVersion();
       await removePendingSale(pendingSale.id);
       successCount++;
       if (onProgress) onProgress(successCount, pendingList.length);

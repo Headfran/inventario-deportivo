@@ -5,6 +5,10 @@ export type ProductCategory =
   | 'Shorts'
   | 'Monos'
   | 'Conjuntos'
+  | 'Zapatos Top'
+  | 'Zapatos AAA'
+  // Compatibilidad con productos históricos; los selectores ya no lo ofrecen.
+  | 'Zapatos'
   | 'Accesorios'
   | 'Franelillas AAA'
   | 'Camisas AAA'

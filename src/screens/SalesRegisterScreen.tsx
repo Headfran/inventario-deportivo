@@ -58,6 +58,21 @@ const getInitialRate = (which: 'eur' | 'usd'): number =>
 
 type DiscountType = 'none' | 'percent' | 'fixed' | 'eur';
 
+const POS_DRAFT_KEY = 'jdstore.pos_draft.v1';
+
+interface PosDraft {
+   cart: SaleItem[];
+   selectedSellerId: string;
+   discountType: DiscountType;
+   discountValue: string;
+   paymentSplits: PaymentSplit[];
+   customerName: string;
+   customerPhone: string;
+   notes: string;
+   isFullBsPayment: boolean;
+   appliedCombos: AppliedCombo[];
+}
+
 interface Props {
    isOnline?: boolean;
    onPendingChange?: () => void | Promise<number>;
@@ -138,11 +153,96 @@ export const SalesRegisterScreen: React.FC<Props> = ({ isOnline = true, onPendin
    const insets = useSafeAreaInsets();
    const { appUser } = useAuth();
 
+   const draftRestoredRef = useRef(false);
+   const pendingSellerIdRef = useRef<string | null>(null);
+
+   // Restaura el borrador del POS al montar (cambio de pestaña, recarga, etc.).
+   useEffect(() => {
+      if (draftRestoredRef.current) return;
+      draftRestoredRef.current = true;
+
+      try {
+         if (typeof localStorage === 'undefined') return;
+         const raw = localStorage.getItem(POS_DRAFT_KEY);
+         if (!raw) return;
+         const draft = JSON.parse(raw) as Partial<PosDraft>;
+
+         if (Array.isArray(draft.cart)) setCart(draft.cart);
+         if (Array.isArray(draft.paymentSplits)) setPaymentSplits(draft.paymentSplits);
+         if (draft.discountType === 'percent' || draft.discountType === 'fixed' || draft.discountType === 'eur') {
+            setDiscountType(draft.discountType);
+         }
+         if (typeof draft.discountValue === 'string') setDiscountValue(draft.discountValue);
+         if (typeof draft.customerName === 'string') setCustomerName(draft.customerName);
+         if (typeof draft.customerPhone === 'string') setCustomerPhone(draft.customerPhone);
+         if (typeof draft.notes === 'string') setNotes(draft.notes);
+         if (typeof draft.isFullBsPayment === 'boolean') setIsFullBsPayment(draft.isFullBsPayment);
+         if (Array.isArray(draft.appliedCombos)) setAppliedCombos(draft.appliedCombos);
+         if (draft.selectedSellerId) {
+            pendingSellerIdRef.current = String(draft.selectedSellerId);
+         }
+      } catch (error) {
+         console.warn('No se pudo restaurar el borrador del POS:', error);
+      }
+   }, []);
+
    useEffect(() => {
       if (!selectedSeller && sellers.length > 0) {
-         setSelectedSeller(sellers[0]);
+         const wantedId = pendingSellerIdRef.current;
+         const wanted = wantedId ? sellers.find((seller) => seller.id === wantedId) : null;
+         setSelectedSeller(wanted || sellers[0]);
+         pendingSellerIdRef.current = null;
       }
    }, [sellers, selectedSeller]);
+
+   // Persistencia automática del borrador activo.
+   useEffect(() => {
+      if (!draftRestoredRef.current) return;
+      try {
+         if (typeof localStorage === 'undefined') return;
+
+         const hasDraft =
+            cart.length > 0 ||
+            paymentSplits.length > 0 ||
+            discountType !== 'none' ||
+            !!discountValue ||
+            !!customerName.trim() ||
+            !!customerPhone.trim() ||
+            !!notes.trim();
+
+         if (!hasDraft) {
+            localStorage.removeItem(POS_DRAFT_KEY);
+            return;
+         }
+
+         const draft: PosDraft = {
+            cart,
+            selectedSellerId: selectedSeller?.id || pendingSellerIdRef.current || '',
+            discountType,
+            discountValue,
+            paymentSplits,
+            customerName,
+            customerPhone,
+            notes,
+            isFullBsPayment,
+            appliedCombos,
+         };
+         localStorage.setItem(POS_DRAFT_KEY, JSON.stringify(draft));
+      } catch (error) {
+         console.warn('No se pudo guardar el borrador del POS:', error);
+      }
+   }, [
+      cart,
+      selectedSeller,
+      discountType,
+      discountValue,
+      paymentSplits,
+      customerName,
+      customerPhone,
+      notes,
+      isFullBsPayment,
+      appliedCombos,
+   ]);
 
    // Mantiene el ref sincronizado para no pisar las tasas mientras el
    // operador las está editando en el modal.
@@ -183,7 +283,13 @@ export const SalesRegisterScreen: React.FC<Props> = ({ isOnline = true, onPendin
    }, []);
 
    const availableCategories = useMemo(
-      () => Array.from(new Set(products.map((p) => p.category).filter(Boolean))) as string[],
+      () => Array.from(
+         new Set<string>([
+            'Zapatos Top',
+            'Zapatos AAA',
+            ...products.map((p) => String(p.category || '')).filter(Boolean),
+         ])
+      ),
       [products]
    );
    const availableBrands = useMemo(
@@ -476,7 +582,18 @@ export const SalesRegisterScreen: React.FC<Props> = ({ isOnline = true, onPendin
       setCart(updated);
    };
 
+   const clearDraftStorage = () => {
+      try {
+         if (typeof localStorage !== 'undefined') {
+            localStorage.removeItem(POS_DRAFT_KEY);
+         }
+      } catch {
+         /* almacenamiento no disponible */
+      }
+   };
+
    const resetCart = () => {
+      clearDraftStorage();
       setCart([]);
       setPaymentSplits([]);
       setAppliedCombos([]);
@@ -486,6 +603,15 @@ export const SalesRegisterScreen: React.FC<Props> = ({ isOnline = true, onPendin
       setCustomerName('');
       setCustomerPhone('');
       setNotes('');
+   };
+
+   const handleClearCart = () => {
+      if (cart.length === 0 && paymentSplits.length === 0) return;
+      showConfirm(
+         'Vaciar carrito',
+         'Se descartará el borrador de esta venta (productos, pagos y descuentos). ¿Continuar?',
+         () => resetCart()
+      );
    };
 
    const openDiscountModal = () => {
@@ -1545,6 +1671,14 @@ export const SalesRegisterScreen: React.FC<Props> = ({ isOnline = true, onPendin
                         )}
                      </View>
                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <P
+                           style={[styles.headerActionBtn, cart.length === 0 && { opacity: 0.35 }]}
+                           onPress={handleClearCart}
+                           disabled={cart.length === 0}
+                           accessibilityLabel="Vaciar carrito y borrador"
+                        >
+                           <Trash2 size={13} color={T.ink} />
+                        </P>
                         <P style={styles.headerActionBtn} onPress={() => setShowComboApply(true)}>
                            <Crown size={13} color={T.ink} />
                         </P>

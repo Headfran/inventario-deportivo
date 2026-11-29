@@ -40,7 +40,7 @@ import {
 } from '../services/layawayService';
 import { getSaleById } from '../services/salesHistoryService';
 import { Product } from '../types/inventory';
-import { Sale } from '../types/sale';
+import { Sale, Seller } from '../types/sale';
 import { subscribeToProducts } from '../services/productService';
 import { SaleReceiptModal } from '../components/SaleReceiptModal';
 import { openExternalLink } from '../utils/htmlUtils';
@@ -116,11 +116,13 @@ const P = ({ style, ...rest }: any) => (
 );
 
 interface Props {
+   sellers: Seller[];
    currentSellerName?: string;
    currentSellerId?: string;
 }
 
 export const LayawayScreen: React.FC<Props> = ({
+   sellers,
    currentSellerName = 'Vendedor Principal',
    currentSellerId = 'v1',
 }) => {
@@ -151,6 +153,9 @@ export const LayawayScreen: React.FC<Props> = ({
    const [selectedCatalogProduct, setSelectedCatalogProduct] = useState<Product | null>(null);
    const [selectedColor, setSelectedColor] = useState('');
    const [selectedSize, setSelectedSize] = useState('');
+
+   // Vendedor asignado al nuevo apartado
+   const [selectedSeller, setSelectedSeller] = useState<Seller | null>(null);
 
    // Formulario Nuevo Abono
    const [abonoAmount, setAbonoAmount] = useState('');
@@ -257,6 +262,7 @@ export const LayawayScreen: React.FC<Props> = ({
       setSelectedCatalogProduct(null);
       setSelectedColor('');
       setSelectedSize('');
+      setSelectedSeller(null);
    };
 
    const handleSelectProduct = (product: Product) => {
@@ -376,6 +382,10 @@ export const LayawayScreen: React.FC<Props> = ({
          showAlert('Datos Incompletos', 'Ingresa el nombre y teléfono del cliente.');
          return;
       }
+      if (!selectedSeller) {
+         showAlert('Vendedor requerido', 'Selecciona el vendedor responsable del apartado.');
+         return;
+      }
       if (cartItems.length === 0) {
          showAlert('Carrito Vacío', 'Agrega al menos una prenda al apartado.');
          return;
@@ -389,8 +399,8 @@ export const LayawayScreen: React.FC<Props> = ({
          const result = await createLayaway({
             customerName: customerName.trim(),
             customerPhone: customerPhone.trim(),
-            sellerId: currentSellerId,
-            sellerName: currentSellerName,
+            sellerId: selectedSeller.id,
+            sellerName: selectedSeller.name,
             items: cartItems,
             initialPaymentAmount: Number(initialPayment) || 0,
             paymentMethod,
@@ -1126,6 +1136,35 @@ export const LayawayScreen: React.FC<Props> = ({
                         <View style={{ flex: 2 }} />
                      </View>
 
+                     <Text style={styles.sectionTitle}>Vendedor</Text>
+                     {sellers.length === 0 ? (
+                        <Text style={styles.mutedText}>
+                           No hay vendedores configurados. Crea uno en el POS antes de registrar apartados.
+                        </Text>
+                     ) : (
+                        <ScrollView
+                           horizontal
+                           showsHorizontalScrollIndicator={false}
+                           contentContainerStyle={styles.chipsRow}
+                        >
+                           {sellers.map((seller) => {
+                              const active = selectedSeller?.id === seller.id;
+                              return (
+                                 <P
+                                    key={seller.id}
+                                    style={[styles.chip, active && styles.chipOn]}
+                                    onPress={() => setSelectedSeller(seller)}
+                                 >
+                                    <User size={12} color={active ? C.onSolid : C.soft} />
+                                    <Text style={[styles.chipText, active && styles.chipTextOn]}>
+                                       {seller.name}
+                                    </Text>
+                                 </P>
+                              );
+                           })}
+                        </ScrollView>
+                     )}
+
                      <Text style={styles.sectionTitle}>Seleccionar prendas</Text>
                      <View style={styles.pickerSearchBar}>
                         <Search size={15} color={C.mute} />
@@ -1527,6 +1566,9 @@ const styles = StyleSheet.create({
    clearBtn: { padding: 4 },
    chipsRow: { flexDirection: 'row', gap: 6, paddingTop: 10, paddingBottom: 2 },
    chip: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
       backgroundColor: C.card,
       borderWidth: 1,
       borderColor: C.border,

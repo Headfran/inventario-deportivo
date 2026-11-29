@@ -437,6 +437,8 @@ export const PublicCatalogScreen: React.FC<Props> = ({ onOpenStaffAccess, logoUr
          'Shorts',
          'Camisas AAA',
          'Franelillas AAA',
+         'Zapatos Top',
+         'Zapatos AAA',
       ];
 
       const otherCategories = rawCategories
