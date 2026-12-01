@@ -258,6 +258,12 @@ const buildCatalogHtml = (products: Product[], options: CatalogPrintOptions, ima
   const docTitle = String(options.title ?? '').trim();
   const docSubtitle = String(options.subtitle ?? '').trim();
   const hasHeader = !!(docTitle || docSubtitle);
+  // Fecha de generación (se muestra siempre, también sin título ni subtítulo).
+  const currentDate = new Date().toLocaleDateString('es-ES', {
+    day: '2-digit',
+    month: 'long',
+    year: 'numeric',
+  });
 
   // ==========================================
   // Render de una card individual
@@ -320,17 +326,21 @@ const buildCatalogHtml = (products: Product[], options: CatalogPrintOptions, ima
   }
 
   // ==========================================
-  // ENCABEZADO: SOLO título y subtítulo del usuario.
-  // Sin logo, sin nombre de tienda por defecto, sin fecha, sin marca.
-  // Si el usuario no escribió nada, no se imprime encabezado.
+  // ENCABEZADO (solo primera página):
+  //   - título / subtítulo SOLO si el usuario los escribió
+  //   - fecha de generación siempre, discreta y alineada a la derecha
+  // Sin logo, sin nombre de tienda por defecto, sin marca ni URL.
   // ==========================================
-  const headerMarkup = hasHeader
-    ? `
-        <header class="sheet-header sheet-header-main">
-          ${docTitle ? `<h1 class="doc-title">${escapeHtml(docTitle)}</h1>` : ''}
-          ${docSubtitle ? `<p class="doc-subtitle">${escapeHtml(docSubtitle)}</p>` : ''}
-        </header>`
-    : '';
+  const headerMarkup = `
+        <header class="sheet-header${hasHeader ? ' sheet-header-main' : ' sheet-header-date-only'}">
+          ${hasHeader
+            ? `<div class="header-text">
+            ${docTitle ? `<h1 class="doc-title">${escapeHtml(docTitle)}</h1>` : ''}
+            ${docSubtitle ? `<p class="doc-subtitle">${escapeHtml(docSubtitle)}</p>` : ''}
+          </div>`
+            : ''}
+          <div class="doc-date">${escapeHtml(currentDate)}</div>
+        </header>`;
 
   const pagesMarkup = pages.length > 0
     ? pages.map((group, idx) => {
@@ -422,7 +432,7 @@ const buildCatalogHtml = (products: Product[], options: CatalogPrintOptions, ima
     }
 
     /* ============================================
-       HEADER — solo título / subtítulo del usuario
+       HEADER — título/subtítulo del usuario + fecha
        (bloque normal, sin flex anidado conflictivo)
        ============================================ */
     .sheet-header {
@@ -430,9 +440,9 @@ const buildCatalogHtml = (products: Product[], options: CatalogPrintOptions, ima
       height: auto;
       min-height: 18mm;
       display: flex;
-      flex-direction: column;
-      justify-content: flex-end;
-      align-items: flex-start;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 6mm;
       border-bottom: 2px solid #0f172a;
       padding-bottom: 2mm;
       margin-bottom: 5mm;
@@ -440,8 +450,20 @@ const buildCatalogHtml = (products: Product[], options: CatalogPrintOptions, ima
       page-break-after: avoid;
       break-after: avoid;
     }
+    /* Sin título ni subtítulo: encabezado mínimo, solo con la fecha. */
+    .sheet-header-date-only { min-height: 10mm; }
+    .header-text { min-width: 0; }
     .doc-title { font-size: 24px; font-weight: 800; letter-spacing: -0.5px; text-transform: uppercase; margin: 0; color: #0f172a; line-height: 1.05; }
     .doc-subtitle { font-size: 10px; font-weight: 500; color: #64748b; margin: 1.5mm 0 0; text-transform: uppercase; letter-spacing: 1px; }
+    .doc-date {
+      flex-shrink: 0;
+      font-size: 9px;
+      font-weight: 600;
+      color: #64748b;
+      letter-spacing: 0.4px;
+      white-space: nowrap;
+      padding-bottom: 0.5mm;
+    }
 
     /* ============================================
        GRID DE CARDS: 3 columnas × 2 filas
