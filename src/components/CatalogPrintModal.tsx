@@ -27,7 +27,9 @@ export const CatalogPrintModal: React.FC<Props> = ({
    products, visible, onClose, activeCategoryName,
 }) => {
    const [showPrices, setShowPrices] = useState(false);
-   const [storeName, setStoreName] = useState('JD Store');
+   // Sin valor por defecto: si el usuario no escribe nada, el documento no
+   // muestra título (ni en el encabezado ni en el <title> del HTML).
+   const [docTitle, setDocTitle] = useState('');
    const [customSubtitle, setCustomSubtitle] = useState('');
    const [isGenerating, setIsGenerating] = useState(false);
    const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -99,8 +101,7 @@ export const CatalogPrintModal: React.FC<Props> = ({
             products,
             {
                showPrices,
-               storeName: storeName.trim() || 'Catálogo',
-               categoryFilterName: activeCategoryName !== 'all' ? activeCategoryName : undefined,
+               title: docTitle.trim() || undefined,
                subtitle: customSubtitle.trim() || undefined,
             },
             {
@@ -281,22 +282,25 @@ export const CatalogPrintModal: React.FC<Props> = ({
                      />
                   </View>
 
-                  <Text style={styles.label}>Nombre de la Tienda / Marca en el documento:</Text>
+                  <Text style={styles.label}>Título del documento (Opcional):</Text>
                   <TextInput
                      style={[styles.input, isGenerating && styles.disabled]}
-                     value={storeName}
-                     onChangeText={setStoreName}
-                     placeholder="Ej: Boutique Elegance"
+                     value={docTitle}
+                     onChangeText={setDocTitle}
+                     placeholder="Ej: Colección Verano 2026"
                      placeholderTextColor={C.dim}
                      editable={!isGenerating}
                   />
+                  <Text style={styles.hintText}>
+                     Si lo dejas vacío, el catálogo se genera sin título.
+                  </Text>
 
-                  <Text style={styles.label}>Nota o mensaje al pie de cabecera (Opcional):</Text>
+                  <Text style={styles.label}>Subtítulo o nota (Opcional):</Text>
                   <TextInput
                      style={[styles.input, isGenerating && styles.disabled]}
                      value={customSubtitle}
                      onChangeText={setCustomSubtitle}
-                     placeholder="Ej: Colección Temporada Invierno / Promoción"
+                     placeholder="Ej: Disponible hasta agotar existencia"
                      placeholderTextColor={C.dim}
                      editable={!isGenerating}
                   />
@@ -372,6 +376,7 @@ const styles = StyleSheet.create({
    optionDescription: { fontSize: 11, color: C.mute, marginTop: 2, lineHeight: 16 },
    label,
    input: { ...box, paddingHorizontal: 12, height: 40, fontSize: 13, color: C.white, marginBottom: 12 },
+   hintText: { fontSize: 10, color: C.mute, marginTop: -8, marginBottom: 14, lineHeight: 14 },
    disabled: { opacity: 0.55 },
 
    // Footer

@@ -4,8 +4,12 @@ import { escapeHtml, openPrintWindow, safeColorHex } from './htmlUtils';
 
 export interface CatalogPrintOptions {
   showPrices: boolean;
-  storeName?: string;
-  categoryFilterName?: string;
+  /**
+   * Título del documento escrito EXPLÍCITAMENTE por el usuario en el modal.
+   * Si viene vacío o ausente NO se muestra ningún título por defecto.
+   */
+  title?: string;
+  /** Subtítulo opcional escrito por el usuario. Sin valor = no se muestra. */
   subtitle?: string;
 }
 
@@ -170,8 +174,10 @@ const compressImageNative = async (url: string): Promise<string | null> => {
 // ==========================================
 // HTML de carga (con barra + contador + timer propio)
 // ==========================================
-const buildLoadingHtml = (storeName: string): string => `
-<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><title>${escapeHtml(storeName)} — Generando</title>
+// El <title> de la ventana de carga usa SOLO el título del usuario (o un
+// espacio en blanco) para no filtrar el nombre de la app en la barra/pestaña.
+const buildLoadingHtml = (docTitle: string): string => `
+<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><title>${docTitle ? escapeHtml(docTitle) : ' '}</title>
 <style>
   *{box-sizing:border-box;}
   body{margin:0;min-height:100vh;display:flex;flex-direction:column;justify-content:center;align-items:center;font-family:system-ui,-apple-system,sans-serif;background:#fafafa;color:#111;padding:24px;}
@@ -247,11 +253,11 @@ const updateLoadingWindow = (win: any, progress: CatalogPrintProgress): void => 
 // Catálogo HTML 
 // ==========================================
 const buildCatalogHtml = (products: Product[], options: CatalogPrintOptions, imageMap: Map<string, string>): string => {
-  const { showPrices, storeName = 'Catálogo', categoryFilterName, subtitle } = options;
-  const currentDate = new Date().toLocaleDateString('es-ES', { day: '2-digit', month: 'short', year: 'numeric' });
-  const logoUrl = typeof window !== 'undefined' && window.location?.origin
-    ? `${window.location.origin}/logo.jpg`
-    : '/logo.jpg';
+  const { showPrices } = options;
+  // Único texto de encabezado permitido: lo que el usuario escribió.
+  const docTitle = String(options.title ?? '').trim();
+  const docSubtitle = String(options.subtitle ?? '').trim();
+  const hasHeader = !!(docTitle || docSubtitle);
 
   // ==========================================
   // Render de una card individual
@@ -289,7 +295,7 @@ const buildCatalogHtml = (products: Product[], options: CatalogPrintOptions, ima
     <div class="card">
       <div class="image-container">
         ${imagesMarkup}
-        <div class="brand-badge">${escapeHtml(p.brand || 'EXCLUSIVE')}</div>
+        ${p.brand ? `<div class="brand-badge">${escapeHtml(p.brand)}</div>` : ''}
       </div>
       <div class="card-body">
         <div class="card-meta">
@@ -306,7 +312,6 @@ const buildCatalogHtml = (products: Product[], options: CatalogPrintOptions, ima
 
   // ==========================================
   // PRE-PAGINACIÓN: 6 cards por página (3 columnas × 2 filas)
-  // Reduce a 6 para dar 60mm de margen de seguridad a A4
   // ==========================================
   const ITEMS_PER_PAGE = 6;
   const pages: Product[][] = [];
@@ -314,62 +319,47 @@ const buildCatalogHtml = (products: Product[], options: CatalogPrintOptions, ima
     pages.push(products.slice(i, i + ITEMS_PER_PAGE));
   }
 
-  const totalPages = pages.length;
-
-  const renderHeader = (pageNum: number, isFirst: boolean) => {
-    if (isFirst) {
-      return `
+  // ==========================================
+  // ENCABEZADO: SOLO título y subtítulo del usuario.
+  // Sin logo, sin nombre de tienda por defecto, sin fecha, sin marca.
+  // Si el usuario no escribió nada, no se imprime encabezado.
+  // ==========================================
+  const headerMarkup = hasHeader
+    ? `
         <header class="sheet-header sheet-header-main">
-          <div>
-            <img src="${escapeHtml(logoUrl)}" class="logo-img" alt="" onerror="this.style.display='none'; document.getElementById('text-logo').style.display='block';" />
-            <h1 id="text-logo" class="store-title" style="display:none;">${escapeHtml(storeName)}</h1>
-            <p class="store-subtitle">${escapeHtml(categoryFilterName ? `${categoryFilterName} • ` : '')}${escapeHtml(subtitle || 'Lookbook Oficial')}</p>
-          </div>
-          <div class="header-right">
-            ${currentDate}<br/>${products.length} Referencias
-          </div>
-        </header>`;
-    }
-    return `
-      <header class="sheet-header sheet-header-compact">
-        <div class="compact-brand">${escapeHtml(storeName)}</div>
-        <div class="compact-page">Página ${pageNum} / ${totalPages}</div>
-      </header>`;
-  };
-
-  const renderFooter = (isLast: boolean) => {
-    if (isLast) {
-      return `
-        <footer class="sheet-footer sheet-footer-main">
-          Colección sujeta a disponibilidad • Diseñado para ${escapeHtml(storeName)}
-        </footer>`;
-    }
-    return `<footer class="sheet-footer sheet-footer-mini">&nbsp;</footer>`;
-  };
+          ${docTitle ? `<h1 class="doc-title">${escapeHtml(docTitle)}</h1>` : ''}
+          ${docSubtitle ? `<p class="doc-subtitle">${escapeHtml(docSubtitle)}</p>` : ''}
+        </header>`
+    : '';
 
   const pagesMarkup = pages.length > 0
     ? pages.map((group, idx) => {
       const isFirst = idx === 0;
-      const isLast = idx === pages.length - 1;
       return `
           <div class="sheet">
-            ${renderHeader(idx + 1, isFirst)}
+            ${isFirst ? headerMarkup : ''}
             <div class="grid">
               ${group.map(renderCard).join('')}
             </div>
-            ${renderFooter(isLast)}
           </div>`;
     }).join('')
-    : `<div class="sheet"><p style="text-align:center;color:#94a3b8;font-style:italic;padding:40px;">No hay prendas con stock disponible para esta selección.</p></div>`;
+    : `<div class="sheet">${headerMarkup}<p class="empty-note">No hay prendas con stock disponible para esta selección.</p></div>`;
 
   return `<!DOCTYPE html>
 <html lang="es">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>${escapeHtml(storeName)} — Lookbook</title>
+  <title>${docTitle ? escapeHtml(docTitle) : ' '}</title>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <style>
+    /* ============================================================
+       @page margin: 0 → Safari iOS y Chrome NO imprimen la URL de
+       origen, la fecha ni el número de página en los márgenes de
+       la hoja. El margen visual se recupera con padding interno
+       (12mm) en cada .sheet, que sí se repite en TODAS las páginas
+       (el padding de body solo aplica al primer/último fragmento).
+       ============================================================ */
     @page { size: A4 portrait; margin: 0; }
     * { box-sizing: border-box; }
     html, body {
@@ -407,15 +397,15 @@ const buildCatalogHtml = (products: Product[], options: CatalogPrintOptions, ima
 
     /* ============================================
        HOJA (página = 1 sheet)
-       Dimensiones A4 explícitas en mm. El padding
-       interno de 8mm es equivalente al @page margin
-       pero explícito para que Safari no lo ignore.
+       Dimensiones A4 explícitas en mm. Con @page margin:0 el
+       padding interno de 12mm es el único margen visual y se
+       repite en cada hoja.
        ============================================ */
     .sheet {
       position: relative;
       width: 210mm;
       height: 297mm;
-      padding: 8mm;
+      padding: 12mm;
       margin: 0;
       background: #ffffff;
       overflow: hidden;
@@ -432,33 +422,26 @@ const buildCatalogHtml = (products: Product[], options: CatalogPrintOptions, ima
     }
 
     /* ============================================
-       HEADER (bloque normal, sin flex anidado conflictivo)
+       HEADER — solo título / subtítulo del usuario
+       (bloque normal, sin flex anidado conflictivo)
        ============================================ */
     .sheet-header {
       width: 100%;
-      height: 22mm;
+      height: auto;
+      min-height: 18mm;
       display: flex;
-      justify-content: space-between;
-      align-items: flex-end;
+      flex-direction: column;
+      justify-content: flex-end;
+      align-items: flex-start;
       border-bottom: 2px solid #0f172a;
       padding-bottom: 2mm;
-      margin-bottom: 4mm;
+      margin-bottom: 5mm;
       /* No separar del contenido siguiente */
       page-break-after: avoid;
       break-after: avoid;
     }
-    .sheet-header-compact {
-      height: 8mm;
-      align-items: center;
-      border-bottom-width: 1px;
-      margin-bottom: 3mm;
-    }
-    .logo-img { max-height: 10mm; margin-bottom: 1mm; object-fit: contain; }
-    .store-title { font-size: 22px; font-weight: 800; letter-spacing: -0.5px; text-transform: uppercase; margin: 0; color: #0f172a; }
-    .store-subtitle { font-size: 10px; font-weight: 500; color: #64748b; margin: 1mm 0 0; text-transform: uppercase; letter-spacing: 1px; }
-    .header-right { text-align: right; font-size: 9px; font-weight: 600; color: #475569; text-transform: uppercase; }
-    .compact-brand { font-size: 9px; font-weight: 800; color: #0f172a; text-transform: uppercase; letter-spacing: 1px; }
-    .compact-page { font-size: 8px; font-weight: 600; color: #64748b; }
+    .doc-title { font-size: 24px; font-weight: 800; letter-spacing: -0.5px; text-transform: uppercase; margin: 0; color: #0f172a; line-height: 1.05; }
+    .doc-subtitle { font-size: 10px; font-weight: 500; color: #64748b; margin: 1.5mm 0 0; text-transform: uppercase; letter-spacing: 1px; }
 
     /* ============================================
        GRID DE CARDS: 3 columnas × 2 filas
@@ -487,7 +470,7 @@ const buildCatalogHtml = (products: Product[], options: CatalogPrintOptions, ima
        CARD — altura fija, protegida contra cortes
        ============================================ */
     .card {
-      height: 88mm;
+      height: 108mm;
       display: flex;
       flex-direction: column;
       background: #fff;
@@ -502,7 +485,7 @@ const buildCatalogHtml = (products: Product[], options: CatalogPrintOptions, ima
 
     /* IMAGEN */
     .image-container {
-      height: 45mm;
+      height: 56mm;
       width: 100%;
       flex-shrink: 0;
       position: relative;
@@ -615,38 +598,37 @@ const buildCatalogHtml = (products: Product[], options: CatalogPrintOptions, ima
     }
 
     /* ============================================
-       FOOTER — dentro del sheet, empujado abajo con padding
+       ESTADO VACÍO
        ============================================ */
-    .sheet-footer {
-      position: absolute;
-      left: 8mm;
-      right: 8mm;
-      bottom: 8mm;
-      border-top: 1px solid #e2e8f0;
-      padding-top: 2mm;
-      font-size: 8px;
-      font-weight: 500;
-      color: #94a3b8;
+    .empty-note {
       text-align: center;
-      text-transform: uppercase;
-      letter-spacing: 1px;
+      color: #94a3b8;
+      font-style: italic;
+      padding: 40px 0;
+      margin: 0;
     }
-    .sheet-footer-mini {
-      border-top: none;
-      padding-top: 0;
-      height: 4mm;
+
+    /* Vista previa en pantalla: hojas centradas con sombra.
+       (No se aplica al imprimir, para no duplicar márgenes.) */
+    @media screen {
+      body { padding: 12mm 0 0; }
+      .sheet { margin: 0 auto 12mm; box-shadow: 0 2px 18px rgba(15, 23, 42, 0.12); }
     }
 
     /* ============================================
        PRINT
+       @page margin:0 → sin URL/fecha del navegador.
+       El margen visual lo aporta el padding de 12mm de .sheet.
        ============================================ */
     @media print {
+      @page { size: A4 portrait; margin: 0; }
       .toolbar { display: none !important; }
+      html, body { margin: 0; padding: 0; }
       .sheet {
         width: 210mm;
         height: 297mm;
         margin: 0;
-        padding: 8mm;
+        padding: 12mm;
         box-shadow: none;
       }
       .grid > .card { box-shadow: none; }
@@ -712,7 +694,8 @@ export const generateCatalogPrint = async (
     return acc;
   }, []);
 
-  const storeName = options?.storeName || 'Catálogo';
+  // Título explícito del usuario (puede ser ''). Nunca se inventa uno.
+  const docTitle = String(options?.title ?? '').trim();
 
   // ==========================================
   // NATIVE
@@ -752,10 +735,19 @@ export const generateCatalogPrint = async (
 
     try {
       const { uri } = await Print.printToFileAsync({ html });
-      const safeUri = `${FileSystem.cacheDirectory}Inventario_${Date.now()}.pdf`;
+      // El nombre del archivo tampoco debe delatar la app: se deriva del
+      // título del usuario o queda genérico ("catalogo").
+      const baseName = (docTitle || 'catalogo')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 40) || 'catalogo';
+      const safeUri = `${FileSystem.cacheDirectory}${baseName}_${Date.now()}.pdf`;
       await FileSystem.copyAsync({ from: uri, to: safeUri });
       if (await Sharing.isAvailableAsync()) {
-        await Sharing.shareAsync(safeUri, { mimeType: 'application/pdf', dialogTitle: 'Compartir Catálogo' });
+        await Sharing.shareAsync(safeUri, { mimeType: 'application/pdf', dialogTitle: 'Compartir catálogo' });
       } else {
         await Print.printAsync({ html });
       }
@@ -782,7 +774,7 @@ export const generateCatalogPrint = async (
     if (printWindow) {
       try { printWindow.opener = null; } catch { /* noop */ }
       loadingWinRef = printWindow;
-      printWindow.document.write(buildLoadingHtml(storeName));
+      printWindow.document.write(buildLoadingHtml(docTitle));
       printWindow.document.close();
     }
   } catch { /* bloqueado por popup blocker */ }
