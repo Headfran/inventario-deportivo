@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { View, Text, ScrollView, Pressable, StyleSheet, ActivityIndicator, useWindowDimensions } from 'react-native';
 import { DollarSign, ShoppingBag, TrendingUp, CreditCard, Award, PieChart, CalendarRange, Shirt, Coins } from 'lucide-react-native';
-import { Sale, subscribeToSales } from '../services/salesHistoryService';
+import { Sale, subscribeToSales, getEffectiveItemPriceUSD } from '../services/salesHistoryService';
 import { Product } from '../types/inventory';
 import {
    calculateAnalytics,
@@ -144,9 +144,8 @@ export const AnalyticsDashboardScreen: React.FC<AnalyticsDashboardScreenProps> =
          const items = sale.items || [];
          const itemsTotal = items.reduce((sum, item) => {
             const qty = Number(item.quantity) || 0;
-            const unitPrice = Number(item.unitPrice) || 0;
-            const lineTotal = Number(item.totalPrice ?? (item as any).subtotal);
-            return sum + (Number.isFinite(lineTotal) ? lineTotal : unitPrice * qty);
+            const unitPrice = getEffectiveItemPriceUSD(item, sale);
+            return sum + unitPrice * qty;
          }, 0);
          const saleDiscount = Math.max(0, Number(sale.discount) || 0);
 
@@ -155,9 +154,8 @@ export const AnalyticsDashboardScreen: React.FC<AnalyticsDashboardScreenProps> =
             const existing = map.get(productKey) || { profit: 0, determined: true };
 
             const qty = Number(item.quantity) || 0;
-            const unitPrice = Number(item.unitPrice) || 0;
-            const lineTotalRaw = Number(item.totalPrice ?? (item as any).subtotal);
-            const lineTotal = Number.isFinite(lineTotalRaw) ? lineTotalRaw : unitPrice * qty;
+            const unitPrice = getEffectiveItemPriceUSD(item, sale);
+            const lineTotal = unitPrice * qty;
             const discountShare = itemsTotal > 0 ? saleDiscount * (lineTotal / itemsTotal) : 0;
 
             const cost = resolveSaleItemPurchasePrice(item, catalogPurchasePrices);

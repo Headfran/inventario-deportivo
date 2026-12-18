@@ -1,4 +1,4 @@
-import { Sale, SaleItem } from '../services/salesHistoryService';
+import { Sale, SaleItem, getEffectiveItemPriceUSD } from '../services/salesHistoryService';
 import { Product } from '../types/inventory';
 
 export type TimeRangeOption = 'today' | '7days' | '30days' | 'all' | 'custom';
@@ -155,7 +155,7 @@ export const calculateSaleNetProfit = (
     }
 
     const quantity = Number(item.quantity) || 0;
-    const unitPrice = Number(item.unitPrice) || 0;
+    const unitPrice = getEffectiveItemPriceUSD(item, sale);
     grossProfit += (unitPrice - cost) * quantity;
   });
 
@@ -212,7 +212,8 @@ export const calculateAnalytics = (sales: Sale[], products?: Product[]): Analyti
       const color = item.color || item.variantColor || 'N/A';
       const size = item.size || 'N/A';
       const image = item.productImage || item.image || '';
-      const itemTotal = Number(item.totalPrice || item.subtotal) || 0;
+      const effectiveUnitUSD = getEffectiveItemPriceUSD(item, sale);
+      const itemTotal = effectiveUnitUSD * qty;
 
       const productKey = `${item.productId}_${color}_${size}`;
 

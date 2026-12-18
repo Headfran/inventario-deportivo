@@ -255,8 +255,9 @@ const ProductCard = React.memo(({ item, width, compact, onOpen, onZoom }: { item
 });
 
 export const PublicCatalogScreen: React.FC<Props> = ({ onOpenStaffAccess, logoUri }) => {
-   const [products, setProducts] = useState<Product[]>([]);
-   const [isLoadingProducts, setIsLoadingProducts] = useState(true);
+   // Pintado instantáneo: si hay catálogo en localStorage se usa en el primer render.
+   const [products, setProducts] = useState<Product[]>(() => readPublicCatalogCache());
+   const [isLoadingProducts, setIsLoadingProducts] = useState<boolean>(() => products.length === 0);
    const [logoFailed, setLogoFailed] = useState(false);
    const [isFilterModalOpen, setIsFilterModalOpen] = useState(false);
    const [detailProduct, setDetailProduct] = useState<Product | null>(null);
@@ -274,6 +275,9 @@ export const PublicCatalogScreen: React.FC<Props> = ({ onOpenStaffAccess, logoUr
 
    // 👈 CAMBIO 1: Categoría inicial en 'Camisas'
    const [filters, setFilters] = useState<FilterOptions>({ query: '', category: 'Camisas', brand: '', color: '', size: '', status: 'all' });
+
+   // Catálogo que se pintó desde caché en el primer render (solo para la revalidación inicial).
+   const initialCatalogRef = useRef<Product[]>(products);
 
    const mergeProducts = useCallback((cached: Product[], updated: Product[], deletedIds: string[]) => {
       const map = new Map<string, Product>();
@@ -298,53 +302,49 @@ export const PublicCatalogScreen: React.FC<Props> = ({ onOpenStaffAccess, logoUr
       });
    }, []);
 
-   // Efecto 1: Carga inicial
+   // Efecto 1: revalidación en segundo plano. El caché ya se pintó en el primer render.
    useEffect(() => {
       let cancelled = false;
+      const cachedProducts = initialCatalogRef.current;
+      const localVersion = readPublicCatalogVersion();
+
       (async () => {
          try {
             const serverVersion = await getCatalogVersion(true);
-            const localVersion = readPublicCatalogVersion();
-            const cachedProducts = readPublicCatalogCache();
+            if (cancelled) return;
 
-            if (serverVersion > localVersion || cachedProducts.length === 0) {
-               let finalProducts: Product[] = [];
+            // Sin cambios: no se toca el estado ni se vuelve a serializar localStorage.
+            if (cachedProducts.length > 0 && localVersion > 0 && serverVersion <= localVersion) {
+               return;
+            }
 
-               if (localVersion > 0 && cachedProducts.length > 0) {
-                  try {
-                     const { updated, deletedIds } = await fetchProductsDelta(localVersion);
-                     finalProducts = mergeProducts(cachedProducts, updated, deletedIds);
-                  } catch (err) {
-                     console.warn('Delta falló, forzando recarga total:', err);
-                     finalProducts = await fetchPublicProducts({ fromServer: true });
-                  }
-               } else {
+            let finalProducts: Product[] = [];
+
+            if (localVersion > 0 && cachedProducts.length > 0) {
+               try {
+                  const { updated, deletedIds } = await fetchProductsDelta(localVersion);
+                  finalProducts = mergeProducts(cachedProducts, updated, deletedIds);
+               } catch (err) {
+                  console.warn('Delta falló, forzando recarga total:', err);
                   finalProducts = await fetchPublicProducts({ fromServer: true });
                }
-
-               if (!cancelled) {
-                  const safeProducts = toPublicProducts(finalProducts);
-                  setProducts(safeProducts);
-                  writePublicCatalogCache(safeProducts);
-                  writePublicCatalogVersion(serverVersion);
-               }
-            } else if (!cancelled) {
-               setProducts(cachedProducts);
-               // Reescribe la caché ya proyectada: limpia campos sensibles
-               // que hayan quedado de versiones anteriores.
-               writePublicCatalogCache(cachedProducts);
+            } else {
+               finalProducts = await fetchPublicProducts({ fromServer: true });
             }
+
+            if (cancelled) return;
+
+            const safeProducts = toPublicProducts(finalProducts);
+            setProducts(safeProducts);
+            writePublicCatalogCache(safeProducts);
+            writePublicCatalogVersion(serverVersion);
          } catch (e) {
             console.warn('Error en sync inicial, usando caché local', e);
-            const cached = readPublicCatalogCache();
-            if (cached.length > 0 && !cancelled) {
-               setProducts(cached);
-               writePublicCatalogCache(cached);
-            }
          } finally {
             if (!cancelled) setIsLoadingProducts(false);
          }
       })();
+
       return () => { cancelled = true; };
    }, [mergeProducts]);
 
@@ -379,37 +379,7 @@ export const PublicCatalogScreen: React.FC<Props> = ({ onOpenStaffAccess, logoUr
       return () => unsub();
    }, [mergeProducts]);
 
-   // Efecto 3: Red de seguridad (Polling cada 3 min o al volver a la pestaña)
-   useEffect(() => {
-      if (typeof document === 'undefined') return;
-
-      const checkVersionOnFocus = async () => {
-         if (document.visibilityState === 'visible') {
-            try {
-               const serverVersion = await getCatalogVersion(true);
-               const localVersion = readPublicCatalogVersion();
-
-               if (serverVersion > localVersion) {
-                  console.log('🔄 Actualización detectada al volver a la pestaña...');
-                  const data = await fetchPublicProducts({ fromServer: true });
-                  setProducts(data);
-                  writePublicCatalogCache(data);
-                  writePublicCatalogVersion(serverVersion);
-               }
-            } catch (e) {
-               console.warn('Error verificando versión:', e);
-            }
-         }
-      };
-
-      document.addEventListener('visibilitychange', checkVersionOnFocus);
-      const interval = setInterval(checkVersionOnFocus, 3 * 60 * 1000); // 3 minutos
-
-      return () => {
-         document.removeEventListener('visibilitychange', checkVersionOnFocus);
-         clearInterval(interval);
-      };
-   }, []);
+   // Efecto 3 eliminado: `subscribeToCatalogVersion` (onSnapshot) ya mantiene el catálogo al día.
 
    const forceRefresh = async () => {
       setIsLoadingProducts(true);

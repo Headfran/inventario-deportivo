@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
 import {
    View,
    Text,
@@ -17,7 +17,6 @@ import {
    LogOut,
    ShoppingBag,
    BarChart3,
-   Bell,
    Menu,
    X,
    Receipt,
@@ -29,21 +28,37 @@ import {
 } from 'lucide-react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { AuthProvider, useAuth } from './src/context/AuthContext';
-import { LoginScreen } from './src/screens/LoginScreen';
-import { PinScreen } from './src/screens/PinScreen';
 import { PublicCatalogScreen } from './src/screens/PublicCatalogScreen';
-import { InventoryListScreen } from './src/screens/InventoryListScreen';
-import { ShelfMapScreen } from './src/screens/ShelfMapScreen';
-import { SalesRegisterScreen } from './src/screens/SalesRegisterScreen';
-import { AnalyticsDashboardScreen } from './src/screens/AnalyticsDashboardScreen';
-import { SalesHistoryScreen } from './src/screens/SalesHistoryScreen';
-import { LayawayScreen } from './src/screens/LayawayScreen';
-import { SellerPerformanceScreen } from './src/screens/SellerPerformanceScreen';
-import {
-   requestNotificationPermission,
-   listenForegroundMessages,
-} from './src/services/notificationService';
 import { getPendingSales, syncPendingSalesWithFirestore } from './src/services/offlineSyncService';
+
+// ─── Code-splitting: el panel de personal se descarga solo al pedirlo ───
+const LoginScreen = lazy(() =>
+   import('./src/screens/LoginScreen').then((module) => ({ default: module.LoginScreen }))
+);
+const PinScreen = lazy(() =>
+   import('./src/screens/PinScreen').then((module) => ({ default: module.PinScreen }))
+);
+const InventoryListScreen = lazy(() =>
+   import('./src/screens/InventoryListScreen').then((module) => ({ default: module.InventoryListScreen }))
+);
+const ShelfMapScreen = lazy(() =>
+   import('./src/screens/ShelfMapScreen').then((module) => ({ default: module.ShelfMapScreen }))
+);
+const SalesRegisterScreen = lazy(() =>
+   import('./src/screens/SalesRegisterScreen').then((module) => ({ default: module.SalesRegisterScreen }))
+);
+const LayawayScreen = lazy(() =>
+   import('./src/screens/LayawayScreen').then((module) => ({ default: module.LayawayScreen }))
+);
+const SalesHistoryScreen = lazy(() =>
+   import('./src/screens/SalesHistoryScreen').then((module) => ({ default: module.SalesHistoryScreen }))
+);
+const SellerPerformanceScreen = lazy(() =>
+   import('./src/screens/SellerPerformanceScreen').then((module) => ({ default: module.SellerPerformanceScreen }))
+);
+const AnalyticsDashboardScreen = lazy(() =>
+   import('./src/screens/AnalyticsDashboardScreen').then((module) => ({ default: module.AnalyticsDashboardScreen }))
+);
 import { showConfirm, showAlert } from './src/utils/alert';
 import { AlertHost } from './src/components/AlertHost';
 import { SafeAreaView, SafeAreaProvider } from 'react-native-safe-area-context';
@@ -127,6 +142,12 @@ const P = ({ style, ...rest }: any) => (
    <Pressable {...rest} style={({ pressed }: any) => [style, pressed && styles.pressed]} />
 );
 
+const ScreenLoader = () => (
+   <View style={styles.centered}>
+      <ActivityIndicator size="large" color={T.onBar} />
+   </View>
+);
+
 // ==========================================
 // MainApp
 // ==========================================
@@ -146,7 +167,6 @@ const MainApp = () => {
 
    const [showStaffPortal, setShowStaffPortal] = useState<boolean>(false);
    const [activeTab, setActiveTab] = useState<StaffTab>(() => getStoredTab() ?? 'inventory');
-   const [notificationsEnabled, setNotificationsEnabled] = useState(false);
 
    // ---- Offline sync ----
    const [isOnline, setIsOnline] = useState<boolean>(true);
@@ -303,22 +323,6 @@ const MainApp = () => {
       }
    }, [checkPendingSales, trySyncSilent]);
 
-   // Notificaciones FCM
-   useEffect(() => {
-      if (user && !isLocked) {
-         requestNotificationPermission(user.uid).then((token) => {
-            if (token) setNotificationsEnabled(true);
-         });
-         const unsubscribeFCM = listenForegroundMessages((payload) => {
-            showAlert(
-               payload.notification?.title || '⚠️ Alerta de Inventario',
-               payload.notification?.body || 'Se ha recibido una actualización de stock.'
-            );
-         });
-         return () => unsubscribeFCM();
-      }
-   }, [user, isLocked]);
-
    // Persistir tab activo
    useEffect(() => {
       if (user && hasPin && !isLocked) storeTab(safeActiveTab);
@@ -376,52 +380,57 @@ const MainApp = () => {
       });
    };
 
-   if (loading) {
-      return (
-         <View style={styles.centered}>
-            <ActivityIndicator size="large" color={T.onBar} />
-         </View>
-      );
-   }
-
+   // El catálogo público no espera a Firebase Auth ni carga el panel de personal.
    if (!showStaffPortal) {
       return <PublicCatalogScreen onOpenStaffAccess={() => setShowStaffPortal(true)} />;
    }
 
-   if (!user) return <LoginScreen />;
+   if (loading) return <ScreenLoader />;
+
+   if (!user) {
+      return (
+         <Suspense fallback={<ScreenLoader />}>
+            <LoginScreen onBackToCatalog={goCatalog} />
+         </Suspense>
+      );
+   }
 
    if (!hasPin) {
       return (
-         <View style={{ flex: 1, backgroundColor: '#0A0A0A' }}>
-            <PinScreen
-               mode="SETUP"
-               onSuccess={async (pin) => { if (pin) await setupPin(pin); }}
-               onCancelLogin={() => setShowStaffPortal(false)}
-            />
-         </View>
+         <Suspense fallback={<ScreenLoader />}>
+            <View style={{ flex: 1, backgroundColor: '#0A0A0A' }}>
+               <PinScreen
+                  mode="SETUP"
+                  onSuccess={async (pin) => { if (pin) await setupPin(pin); }}
+                  onCancelLogin={() => setShowStaffPortal(false)}
+               />
+            </View>
+         </Suspense>
       );
    }
 
    if (isLocked && !sessionUnlocked) {
       return (
-         <View style={{ flex: 1, backgroundColor: '#0A0A0A' }}>
-            <PinScreen
-               mode="UNLOCK"
-               onSuccess={async (pin) => {
-                  if (pin) {
-                     const valid = await unlockWithPin(pin);
-                     if (valid) { markSessionUnlocked(); setSessionUnlocked(true); }
-                     else showAlert('PIN Incorrecto', 'Verifica el código ingresado');
-                  }
-               }}
-               onCancelLogin={() => {
-                  clearSessionUnlocked();
-                  setSessionUnlocked(false);
-                  setShowStaffPortal(false);
-               }}
-               onLogout={confirmLogout}
-            />
-         </View>
+         <Suspense fallback={<ScreenLoader />}>
+            <View style={{ flex: 1, backgroundColor: '#0A0A0A' }}>
+               <PinScreen
+                  mode="UNLOCK"
+                  onSuccess={async (pin) => {
+                     if (pin) {
+                        const valid = await unlockWithPin(pin);
+                        if (valid) { markSessionUnlocked(); setSessionUnlocked(true); }
+                        else showAlert('PIN Incorrecto', 'Verifica el código ingresado');
+                     }
+                  }}
+                  onCancelLogin={() => {
+                     clearSessionUnlocked();
+                     setSessionUnlocked(false);
+                     setShowStaffPortal(false);
+                  }}
+                  onLogout={confirmLogout}
+               />
+            </View>
+         </Suspense>
       );
    }
 
@@ -439,9 +448,6 @@ const MainApp = () => {
             <View style={styles.staffInfoGroup}>
                <View style={styles.titleRow}>
                   <Text style={styles.staffTitle}>Panel del Personal</Text>
-                  {notificationsEnabled && (
-                     <View style={styles.bellBadge}><Bell size={12} color={T.onBar} /></View>
-                  )}
                   {!narrow && current && (
                      <View style={styles.sectionPill}>
                         <Text style={styles.sectionPillText}>{current.label}</Text>
@@ -478,29 +484,31 @@ const MainApp = () => {
          </View>
 
          {/* Renderizado de la Pantalla Activa */}
-         <View style={styles.tabContent}>
-            {safeActiveTab === 'inventory' && <InventoryListScreen products={products} />}
-            {safeActiveTab === 'shelves' && <ShelfMapScreen products={products} />}
-            {safeActiveTab === 'sales' && (
-               <SalesRegisterScreen
-                  isOnline={isOnline}
-                  onPendingChange={checkPendingSales}
-                  products={products}
-                  sellers={sellers}
-                  combos={combos}
-               />
-            )}
-            {safeActiveTab === 'layaways' && (
-               <LayawayScreen
-                  sellers={sellers}
-                  currentSellerName={user?.email || 'Vendedor'}
-                  currentSellerId={user?.uid}
-               />
-            )}
-            {safeActiveTab === 'history' && <SalesHistoryScreen isOwner={isOwner} />}
-            {safeActiveTab === 'sellers' && isOwner && <SellerPerformanceScreen />}
-            {safeActiveTab === 'analytics' && isOwner && <AnalyticsDashboardScreen catalog={products} />}
-         </View>
+         <Suspense fallback={<ScreenLoader />}>
+            <View style={styles.tabContent}>
+               {safeActiveTab === 'inventory' && <InventoryListScreen products={products} />}
+               {safeActiveTab === 'shelves' && <ShelfMapScreen products={products} />}
+               {safeActiveTab === 'sales' && (
+                  <SalesRegisterScreen
+                     isOnline={isOnline}
+                     onPendingChange={checkPendingSales}
+                     products={products}
+                     sellers={sellers}
+                     combos={combos}
+                  />
+               )}
+               {safeActiveTab === 'layaways' && (
+                  <LayawayScreen
+                     sellers={sellers}
+                     currentSellerName={user?.email || 'Vendedor'}
+                     currentSellerId={user?.uid}
+                  />
+               )}
+               {safeActiveTab === 'history' && <SalesHistoryScreen isOwner={isOwner} />}
+               {safeActiveTab === 'sellers' && isOwner && <SellerPerformanceScreen />}
+               {safeActiveTab === 'analytics' && isOwner && <AnalyticsDashboardScreen catalog={products} />}
+            </View>
+         </Suspense>
 
          {/* Menú lateral */}
          <Modal visible={menuOpen} transparent animationType="none" onRequestClose={closeMenu}>
@@ -580,17 +588,16 @@ const MainApp = () => {
 // ==========================================
 export default function App() {
    useEffect(() => {
-      if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-         window.addEventListener('load', () => {
-            navigator.serviceWorker
-               .register('/firebase-messaging-sw.js')
-               .then((reg) => {
-                  console.log('Service Worker registrado:', reg.scope);
-                  reg.update();
-               })
-               .catch((err) => console.warn('Error al registrar SW:', err));
-         });
-      }
+      if (typeof navigator === 'undefined') return;
+      // Limpieza: desregistra Service Workers antiguos (FCM/PWA) de visitantes previos.
+      navigator.serviceWorker
+         ?.getRegistrations()
+         .then((registrations) => {
+            registrations.forEach((registration) => {
+               void registration.unregister();
+            });
+         })
+         .catch(() => {});
    }, []);
 
    return (
@@ -629,7 +636,6 @@ const styles = StyleSheet.create({
       ...display, color: T.onBar, fontSize: 24, lineHeight: 24,
       fontWeight: '800', textTransform: 'uppercase',
    },
-   bellBadge: { backgroundColor: 'rgba(255,255,255,0.16)', borderRadius: 10, padding: 4 },
    sectionPill: {
       borderWidth: 1, borderColor: line, borderRadius: 999,
       paddingHorizontal: 10, paddingVertical: 2,

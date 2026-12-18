@@ -6,7 +6,6 @@ import {
   persistentMultipleTabManager,
   getFirestore,
 } from 'firebase/firestore';
-import { getMessaging, Messaging } from 'firebase/messaging';
 import { Platform } from 'react-native';
 
 const firebaseConfig = {
@@ -49,18 +48,7 @@ if (getApps().length === 0) {
   dbInstance = getFirestore(app);
 }
 
-// Inicialización segura de Firebase Messaging
-let messagingInstance: Messaging | null = null;
-if (Platform.OS === 'web' && typeof window !== 'undefined') {
-  try {
-    messagingInstance = getMessaging(app);
-  } catch (error) {
-    console.warn('Firebase Messaging no se inicializó en este entorno:', error);
-  }
-}
-
 export const auth = authInstance;
 export const db = dbInstance;
-export const messaging = messagingInstance;
 
 export default app;

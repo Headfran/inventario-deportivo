@@ -23,7 +23,9 @@ import {
    CalendarRange,
    Coins,
 } from 'lucide-react-native';
-import { Sale, subscribeToSales, calculateSaleProfit } from '../services/salesHistoryService';
+import { Sale, subscribeToSales, calculateSaleProfit, getEffectiveItemPriceUSD } from '../services/salesHistoryService';
+import { Product } from '../types/inventory';
+import { subscribeToProducts } from '../services/productService';
 import { Layaway, subscribeToLayaways } from '../services/layawayService';
 import {
    SellerMetrics,
@@ -62,6 +64,17 @@ const formatDateTime = (dateVal: any): string => {
    return `${day}/${month}/${year} a las ${hoursStr}:${minutes} ${ampm}`;
 };
 
+const getSaleBsAmounts = (sale: Sale): { totalBS: number; totalBSRef: number } => {
+   const eurRate = Number(sale.eurToBsRate) || 0;
+   const totalBS =
+      Number(sale.totalBS) ||
+      (sale.totalBSRef && eurRate > 0 ? Number(sale.totalBSRef) * eurRate : 0);
+   const totalBSRef =
+      Number(sale.totalBSRef) ||
+      (totalBS > 0 && eurRate > 0 ? totalBS / eurRate : 0);
+   return { totalBS, totalBSRef };
+};
+
 const toDate = (createdAt: any): Date => {
    if (!createdAt) return new Date(0);
    if (typeof createdAt.toDate === 'function') return createdAt.toDate();
@@ -79,6 +92,7 @@ export const SellerPerformanceScreen: React.FC = () => {
 
    const [sales, setSales] = useState<Sale[]>([]);
    const [layaways, setLayaways] = useState<Layaway[]>([]);
+   const [products, setProducts] = useState<Product[]>([]);
    const [selectedPeriod, setSelectedPeriod] = useState<TimePeriod>('month');
 
    const [selectedSeller, setSelectedSeller] = useState<SellerMetrics | null>(null);
@@ -96,7 +110,18 @@ export const SellerPerformanceScreen: React.FC = () => {
       };
    }, []);
 
-   const sellersData = computeSellerPerformance(sales, layaways, selectedPeriod, customDateRange);
+   useEffect(() => {
+      const unsubProducts = subscribeToProducts(setProducts);
+      return () => unsubProducts();
+   }, []);
+
+   const sellersData = computeSellerPerformance(
+      sales,
+      layaways,
+      selectedPeriod,
+      customDateRange,
+      products
+   );
 
    const globalVolume = sellersData.reduce((acc, s) => acc + s.totalVolume, 0);
    const globalTransactions = sellersData.reduce(
@@ -142,6 +167,10 @@ export const SellerPerformanceScreen: React.FC = () => {
       if (!selectedSaleToView) return null;
       return calculateSaleProfit(selectedSaleToView);
    }, [selectedSaleToView]);
+
+   const selectedSaleBs = selectedSaleToView
+      ? getSaleBsAmounts(selectedSaleToView)
+      : { totalBS: 0, totalBSRef: 0 };
 
    return (
       <View style={styles.container}>
@@ -519,6 +548,7 @@ export const SellerPerformanceScreen: React.FC = () => {
                            ) : (
                               selectedSeller.completedSales.map((s) => {
                                  const saleProfit = calculateSaleProfit(s);
+                                 const saleBs = getSaleBsAmounts(s);
                                  return (
                                     <P
                                        key={s.id}
@@ -533,6 +563,19 @@ export const SellerPerformanceScreen: React.FC = () => {
                                              {toDate(s.createdAt).toLocaleDateString('es-ES')} ·{' '}
                                              {(s.paymentMethod || '').replace('_', ' ').toUpperCase()}
                                           </Text>
+                                          {s.isFullBsPayment && (
+                                             <>
+                                                <View style={styles.bsBadge}>
+                                                   <Text style={styles.bsBadgeText}>
+                                                      PAGO TOTAL EN BS (€)
+                                                   </Text>
+                                                </View>
+                                                <Text style={styles.historyBsAmount}>
+                                                   Bs {safeFixed(saleBs.totalBS)} · €
+                                                   {safeFixed(saleBs.totalBSRef)}
+                                                </Text>
+                                             </>
+                                          )}
                                        </View>
                                        <View style={{ alignItems: 'flex-end', gap: 2 }}>
                                           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -606,6 +649,12 @@ export const SellerPerformanceScreen: React.FC = () => {
                               </Text>
                            </View>
 
+                           {selectedSaleToView.isFullBsPayment && (
+                              <View style={[styles.bsBadge, styles.bsBadgeTicket]}>
+                                 <Text style={styles.bsBadgeText}>PAGO TOTAL EN BS (€)</Text>
+                              </View>
+                           )}
+
                            {(selectedSaleToView.sellerName || selectedSaleToView.customerName) && (
                               <>
                                  <View style={styles.dividerDashed} />
@@ -633,27 +682,51 @@ export const SellerPerformanceScreen: React.FC = () => {
                               Detalle de Artículos ({selectedSaleToView.items.length}):
                            </Text>
 
-                           {(selectedSaleToView.items || []).map((item, idx) => (
-                              <View key={idx} style={styles.itemRow}>
-                                 <View style={{ flex: 1, minWidth: 0 }}>
-                                    <Text style={styles.itemName} numberOfLines={1}>
-                                       {item.brand} - {item.name}
-                                    </Text>
-                                    <Text style={styles.itemSpec}>
-                                       Ref: {item.productCode || item.productId}
-                                    </Text>
-                                    <Text style={styles.itemSpec}>
-                                       {item.color} · Talla: {item.size}
-                                    </Text>
-                                    <Text style={styles.itemSpec}>
-                                       {item.quantity} x ${safeFixed(item.unitPrice)}
+                           {(selectedSaleToView.items || []).map((item, idx) => {
+                              const quantity = Number(item.quantity) || 0;
+                              const effectiveUnit = getEffectiveItemPriceUSD(
+                                 item,
+                                 selectedSaleToView
+                              );
+                              const effectiveTotal = effectiveUnit * quantity;
+                              const unitRef = Number(item.unitPriceBSRef);
+                              const totalRef = Number(item.totalBSRef);
+                              const hasRef =
+                                 selectedSaleToView.isFullBsPayment &&
+                                 (unitRef > 0 || totalRef > 0);
+                              return (
+                                 <View key={idx} style={styles.itemRow}>
+                                    <View style={{ flex: 1, minWidth: 0 }}>
+                                       <Text style={styles.itemName} numberOfLines={1}>
+                                          {item.brand} - {item.name}
+                                       </Text>
+                                       <Text style={styles.itemSpec}>
+                                          Ref: {item.productCode || item.productId}
+                                       </Text>
+                                       <Text style={styles.itemSpec}>
+                                          {item.color} · Talla: {item.size}
+                                       </Text>
+                                       <Text style={styles.itemSpec}>
+                                          {quantity} x ${safeFixed(effectiveUnit)}
+                                       </Text>
+                                       {hasRef && (
+                                          <Text style={styles.itemRef}>
+                                             {unitRef > 0
+                                                ? `€${safeFixed(unitRef)} ref/u`
+                                                : ''}
+                                             {unitRef > 0 && totalRef > 0 ? ' · ' : ''}
+                                             {totalRef > 0
+                                                ? `€${safeFixed(totalRef)} ref`
+                                                : ''}
+                                          </Text>
+                                       )}
+                                    </View>
+                                    <Text style={styles.itemSubtotal}>
+                                       ${safeFixed(effectiveTotal)}
                                     </Text>
                                  </View>
-                                 <Text style={styles.itemSubtotal}>
-                                    ${safeFixed(item.totalPrice)}
-                                 </Text>
-                              </View>
-                           ))}
+                              );
+                           })}
 
                            <View style={styles.dividerDashed} />
 
@@ -682,10 +755,65 @@ export const SellerPerformanceScreen: React.FC = () => {
 
                            <View style={styles.totalRow}>
                               <Text style={styles.totalLabel}>TOTAL:</Text>
-                              <Text style={styles.totalValue}>
-                                 ${safeFixed(selectedSaleToView.total)}
-                              </Text>
+                              {selectedSaleToView.isFullBsPayment &&
+                              selectedSaleBs.totalBS > 0 ? (
+                                 <View style={{ alignItems: 'flex-end' }}>
+                                    <Text style={styles.totalValue}>
+                                       Bs {safeFixed(selectedSaleBs.totalBS)}
+                                    </Text>
+                                    <Text style={styles.totalSub}>
+                                       {selectedSaleBs.totalBSRef > 0
+                                          ? `€${safeFixed(selectedSaleBs.totalBSRef)} · `
+                                          : ''}
+                                       ≈ ${safeFixed(selectedSaleToView.total)} USD
+                                    </Text>
+                                 </View>
+                              ) : (
+                                 <Text style={styles.totalValue}>
+                                    ${safeFixed(selectedSaleToView.total)}
+                                 </Text>
+                              )}
                            </View>
+
+                           {(selectedSaleToView.eurToBsRate ||
+                              selectedSaleToView.usdToBsRate ||
+                              selectedSaleBs.totalBS > 0) && (
+                              <View style={styles.ratesBox}>
+                                 <Text style={styles.ratesBoxTitle}>Tasas aplicadas</Text>
+                                 {Number(selectedSaleToView.eurToBsRate) > 0 && (
+                                    <View style={styles.ratesRow}>
+                                       <Text style={styles.ratesLabel}>EUR → Bs:</Text>
+                                       <Text style={styles.ratesValue}>
+                                          {safeFixed(selectedSaleToView.eurToBsRate, 4)}
+                                       </Text>
+                                    </View>
+                                 )}
+                                 {Number(selectedSaleToView.usdToBsRate) > 0 && (
+                                    <View style={styles.ratesRow}>
+                                       <Text style={styles.ratesLabel}>USD → Bs:</Text>
+                                       <Text style={styles.ratesValue}>
+                                          {safeFixed(selectedSaleToView.usdToBsRate, 4)}
+                                       </Text>
+                                    </View>
+                                 )}
+                                 {selectedSaleBs.totalBS > 0 && (
+                                    <View style={styles.ratesRow}>
+                                       <Text style={styles.ratesLabel}>Total Bs:</Text>
+                                       <Text style={[styles.ratesValue, { color: '#7C3AED' }]}>
+                                          Bs {safeFixed(selectedSaleBs.totalBS)}
+                                       </Text>
+                                    </View>
+                                 )}
+                                 {selectedSaleBs.totalBSRef > 0 && (
+                                    <View style={styles.ratesRow}>
+                                       <Text style={styles.ratesLabel}>Ref. €:</Text>
+                                       <Text style={styles.ratesValue}>
+                                          €{safeFixed(selectedSaleBs.totalBSRef)}
+                                       </Text>
+                                    </View>
+                                 )}
+                              </View>
+                           )}
 
                            {selectedSaleProfit && (
                               <View style={styles.profitRow}>
@@ -1100,6 +1228,21 @@ const styles = StyleSheet.create({
       fontWeight: '800',
       color: '#047857',
    },
+   bsBadge: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      alignSelf: 'flex-start',
+      marginTop: 4,
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+      borderRadius: 999,
+      borderWidth: 1,
+      borderColor: '#C7D2FE',
+      backgroundColor: '#EEF2FF',
+   },
+   bsBadgeText: { fontSize: 9, fontWeight: '800', color: '#4338CA', letterSpacing: 0.4 },
+   bsBadgeTicket: { alignSelf: 'center', marginTop: 8, marginBottom: 6 },
+   historyBsAmount: { fontSize: 10, fontWeight: '700', color: '#4338CA', marginTop: 2 },
    emptySubText: {
       fontSize: 12,
       color: T.inkMute,
@@ -1155,6 +1298,7 @@ const styles = StyleSheet.create({
    },
    itemName: { fontSize: 14, fontWeight: '700', color: T.ink },
    itemSpec: { fontSize: 12, color: T.inkMute },
+   itemRef: { fontSize: 11, color: '#4338CA', fontWeight: '700' },
    itemSubtotal: { fontSize: 14, fontWeight: '800', color: T.ink },
    totalRow: {
       flexDirection: 'row',
@@ -1167,6 +1311,27 @@ const styles = StyleSheet.create({
    },
    totalLabel: { fontSize: 13, fontWeight: '800', color: T.inkSoft, paddingBottom: 6 },
    totalValue: { ...display, fontSize: 40, lineHeight: 40, fontWeight: '800', color: T.ink },
+   totalSub: { fontSize: 12, fontWeight: '700', color: T.inkSoft, marginTop: 2 },
+   ratesBox: {
+      marginTop: 10,
+      padding: 10,
+      borderRadius: 8,
+      backgroundColor: T.surface,
+      borderWidth: 1,
+      borderColor: T.line,
+      gap: 3,
+   },
+   ratesBoxTitle: {
+      fontSize: 10,
+      fontWeight: '800',
+      color: T.inkMute,
+      textTransform: 'uppercase',
+      letterSpacing: 0.5,
+      marginBottom: 3,
+   },
+   ratesRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+   ratesLabel: { fontSize: 11, color: T.inkSoft, fontWeight: '600' },
+   ratesValue: { fontSize: 12, color: T.ink, fontWeight: '800' },
 
    // Profit row en el recibo
    profitRow: {

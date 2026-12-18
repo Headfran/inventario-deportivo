@@ -5,6 +5,7 @@ import { Sale } from '../types/sale';
 import { openWhatsAppReceipt, printReceiptHTML } from '../utils/receiptUtils';
 import { formatDateTime } from '../utils/dateUtils';
 import { roundMoney } from '../utils/pricingUtils';
+import { getEffectiveItemPriceUSD } from '../services/salesHistoryService';
 import { MONO as T, display } from '../design';
 
 interface Props {
@@ -130,7 +131,7 @@ export const SaleReceiptModal: React.FC<Props> = ({
                            {isFullBsPayment && (
                               <View style={styles.bsBadge}>
                                  <Coins size={10} color="#4338CA" />
-                                 <Text style={styles.bsBadgeText}>PAGO EN BS</Text>
+                                 <Text style={styles.bsBadgeText}>PAGO TOTAL EN BS (€)</Text>
                               </View>
                            )}
                            {appliedCombosList.map((c, i) => (
@@ -179,11 +180,9 @@ export const SaleReceiptModal: React.FC<Props> = ({
                         const itemKey = `${item.productId}_${item.color}_${item.size}`;
                         const isComboItem = comboItemKeys.has(itemKey);
 
-                        // Precio efectivo según modo (fallback a catálogo para ventas viejas)
-                        const effUnit =
-                           (item as any).effectiveUnitPriceUSD ?? item.unitPrice;
-                        const effTotal =
-                           (item as any).effectiveTotalUSD ?? item.totalPrice;
+                        // Precio efectivo real cobrado en USD (reconstruye históricos)
+                        const effUnit = getEffectiveItemPriceUSD(item, sale);
+                        const effTotal = effUnit * (Number(item.quantity) || 0);
 
                         // Monto en Bs cobrado por este item (solo si tiene datos)
                         const itemBs = (item as any).totalBSRef && sale.eurToBsRate
@@ -212,6 +211,11 @@ export const SaleReceiptModal: React.FC<Props> = ({
                                  {isFullBsPayment && itemBs > 0 && (
                                     <Text style={styles.itemSpecBs}>
                                        {itemBs.toFixed(2)} Bs
+                                    </Text>
+                                 )}
+                                 {isFullBsPayment && Number((item as any).totalBSRef) > 0 && (
+                                    <Text style={styles.itemSpecBs}>
+                                       €{Number((item as any).totalBSRef).toFixed(2)} ref
                                     </Text>
                                  )}
                               </View>

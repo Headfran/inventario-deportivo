@@ -14,7 +14,12 @@ import { subscribeToProducts } from '../services/productService';
 import { subscribeToSellers } from '../services/sellerService';
 import { getRates } from '../services/settingsService';
 import { showAlert, showConfirm } from '../utils/alert';
-import { roundMoney } from '../utils/pricingUtils';
+import {
+   roundMoney,
+   resolveProductPrices,
+   countWholesalePieces,
+   isWholesaleQuantity,
+} from '../utils/pricingUtils';
 import { MONO as T, display } from '../design';
 
 interface Props {
@@ -105,9 +110,109 @@ export const EditSaleModal: React.FC<Props> = ({ sale, visible, onClose, onSaved
       }
    }, [visible, sale]);
 
+   // Tasas ingresadas: vacío = conservar la tasa original.
+   const parsedEurRate = parseFloat(eurRateInput);
+   const parsedUsdRate = parseFloat(usdRateInput);
+   const effectiveEurRate = Number.isFinite(parsedEurRate) && parsedEurRate > 0 ? parsedEurRate : undefined;
+   const effectiveUsdRate = Number.isFinite(parsedUsdRate) && parsedUsdRate > 0 ? parsedUsdRate : undefined;
+
+   const isFullBsSale = !!sale?.isFullBsPayment;
+   const appliedEurRate = effectiveEurRate ?? (Number(sale?.eurToBsRate) || 0);
+   const appliedUsdRate = effectiveUsdRate ?? (Number(sale?.usdToBsRate) || 0);
+
+   const productById = useMemo(() => {
+      const map = new Map<string, Product>();
+      products.forEach((product) => {
+         if (product.id) map.set(product.id, product);
+         if (product.code) map.set(product.code, product);
+      });
+      return map;
+   }, [products]);
+
+   const wholesalePieces = useMemo(
+      () =>
+         countWholesalePieces(
+            items.map((item) => ({
+               product: productById.get(item.productId) || null,
+               quantity: item.quantity,
+            }))
+         ),
+      [items, productById]
+   );
+   const isWholesale = isWholesaleQuantity(wholesalePieces);
+
+   // Recalcular en vivo los precios de cada línea con la regla compartida
+   // (umbral global de 6 piezas equivalentes; "Conjuntos" cuenta ×2).
+   const pricedItems = useMemo(() => {
+      return items.map((item) => {
+         const quantity = Number(item.quantity) || 0;
+         const product = productById.get(item.productId) || null;
+
+         if (!product) {
+            return {
+               ...item,
+               quantity,
+               totalPrice: roundMoney((Number(item.unitPrice) || 0) * quantity),
+            };
+         }
+
+         const prices = resolveProductPrices(
+            product,
+            isWholesale,
+            Number(item.unitPrice) || 0
+         );
+         const unitPrice = roundMoney(prices.unitPriceUSD);
+         const totalPrice = roundMoney(unitPrice * quantity);
+
+         if (!isFullBsSale) {
+            return { ...item, quantity, unitPrice, totalPrice };
+         }
+
+         // Venta pagada totalmente en Bs(€): el importe real se rige por el
+         // precio € de referencia, sin inventar si no está configurado.
+         const bsRefUnit = roundMoney(
+            prices.unitPriceBS > 0
+               ? prices.unitPriceBS
+               : Number(item.unitPriceBSRef) || 0
+         );
+         const effectiveUnitUSD =
+            appliedEurRate > 0 && appliedUsdRate > 0 && bsRefUnit > 0
+               ? roundMoney((bsRefUnit * appliedEurRate) / appliedUsdRate)
+               : Number(item.effectiveUnitPriceUSD) || 0;
+
+         return {
+            ...item,
+            quantity,
+            unitPrice,
+            totalPrice,
+            unitPriceBSRef: bsRefUnit,
+            totalBSRef: roundMoney(bsRefUnit * quantity),
+            effectiveUnitPriceUSD: effectiveUnitUSD,
+            effectiveTotalUSD: roundMoney(effectiveUnitUSD * quantity),
+         };
+      });
+   }, [
+      items,
+      productById,
+      isWholesale,
+      isFullBsSale,
+      appliedEurRate,
+      appliedUsdRate,
+   ]);
+
    const newSubtotal = useMemo(
-      () => roundMoney(items.reduce((s, i) => s + i.totalPrice, 0)),
-      [items]
+      () =>
+         roundMoney(
+            pricedItems.reduce(
+               (sum, item) =>
+                  sum +
+                  (isFullBsSale
+                     ? Number(item.effectiveTotalUSD ?? item.totalPrice) || 0
+                     : item.totalPrice),
+               0
+            )
+         ),
+      [pricedItems, isFullBsSale]
    );
 
    // A-04: el descuento original se conserva y solo cambia si el usuario
@@ -120,11 +225,6 @@ export const EditSaleModal: React.FC<Props> = ({ sale, visible, onClose, onSaved
    }, [discountInput, newSubtotal]);
    const newTotal = roundMoney(Math.max(0, newSubtotal - newDiscount));
 
-   // Tasas ingresadas: vacío = conservar la tasa original.
-   const parsedEurRate = parseFloat(eurRateInput);
-   const parsedUsdRate = parseFloat(usdRateInput);
-   const effectiveEurRate = Number.isFinite(parsedEurRate) && parsedEurRate > 0 ? parsedEurRate : undefined;
-   const effectiveUsdRate = Number.isFinite(parsedUsdRate) && parsedUsdRate > 0 ? parsedUsdRate : undefined;
    const previewTotalBS =
       effectiveUsdRate !== undefined ? roundMoney(newTotal * effectiveUsdRate) : undefined;
    const previewTotalBSRef =
@@ -275,7 +375,7 @@ export const EditSaleModal: React.FC<Props> = ({ sale, visible, onClose, onSaved
                setSaving(true);
                await editSale({
                   sale,
-                  newItems: items,
+                  newItems: pricedItems,
                   newSubtotal,
                   newDiscount,
                   newTotal,
@@ -364,31 +464,49 @@ export const EditSaleModal: React.FC<Props> = ({ sale, visible, onClose, onSaved
                            </P>
                         </View>
 
-                        {items.map((item, idx) => (
-                           <View key={`${item.productId}_${item.color}_${item.size}`} style={styles.itemRow}>
-                              <View style={{ flex: 1, minWidth: 0 }}>
-                                 <Text style={styles.itemName} numberOfLines={1}>
-                                    {item.brand} - {item.name}
-                                 </Text>
-                                 <Text style={styles.itemMeta}>
-                                    {item.color} · Talla {item.size} · ${item.unitPrice.toFixed(2)}
-                                 </Text>
-                              </View>
-                              <View style={styles.qtyControls}>
-                                 <P style={styles.qtyBtn} onPress={() => adjustQty(idx, -1)}>
-                                    <Minus size={12} color={T.ink} />
+                        <Text style={styles.discountHint}>
+                           {isWholesale
+                              ? `Precio al mayor aplicado (${wholesalePieces} piezas equivalentes).`
+                              : `Precio detal (${wholesalePieces} de 6 piezas equivalentes).`}
+                        </Text>
+
+                        {pricedItems.map((item, idx) => {
+                           const displayUnit = isFullBsSale
+                              ? Number(item.effectiveUnitPriceUSD ?? item.unitPrice) || 0
+                              : item.unitPrice;
+                           const displayTotal = isFullBsSale
+                              ? Number(item.effectiveTotalUSD ?? item.totalPrice) || 0
+                              : item.totalPrice;
+                           const bsRefUnit = Number(item.unitPriceBSRef) || 0;
+                           return (
+                              <View key={`${item.productId}_${item.color}_${item.size}`} style={styles.itemRow}>
+                                 <View style={{ flex: 1, minWidth: 0 }}>
+                                    <Text style={styles.itemName} numberOfLines={1}>
+                                       {item.brand} - {item.name}
+                                    </Text>
+                                    <Text style={styles.itemMeta}>
+                                       {item.color} · Talla {item.size} · ${displayUnit.toFixed(2)}
+                                       {isFullBsSale && bsRefUnit > 0
+                                          ? ` · €${bsRefUnit.toFixed(2)} ref`
+                                          : ''}
+                                    </Text>
+                                 </View>
+                                 <View style={styles.qtyControls}>
+                                    <P style={styles.qtyBtn} onPress={() => adjustQty(idx, -1)}>
+                                       <Minus size={12} color={T.ink} />
+                                    </P>
+                                    <Text style={styles.qtyValue}>{item.quantity}</Text>
+                                    <P style={styles.qtyBtn} onPress={() => adjustQty(idx, 1)}>
+                                       <Plus size={12} color={T.ink} />
+                                    </P>
+                                 </View>
+                                 <Text style={styles.itemTotal}>${displayTotal.toFixed(2)}</Text>
+                                 <P style={styles.deleteBtn} onPress={() => removeItem(idx)}>
+                                    <Trash2 size={12} color="#DC2626" />
                                  </P>
-                                 <Text style={styles.qtyValue}>{item.quantity}</Text>
-                                 <P style={styles.qtyBtn} onPress={() => adjustQty(idx, 1)}>
-                                    <Plus size={12} color={T.ink} />
-                                 </P>
                               </View>
-                              <Text style={styles.itemTotal}>${item.totalPrice.toFixed(2)}</Text>
-                              <P style={styles.deleteBtn} onPress={() => removeItem(idx)}>
-                                 <Trash2 size={12} color="#DC2626" />
-                              </P>
-                           </View>
-                        ))}
+                           );
+                        })}
 
                         {/* PICKER DE PRODUCTOS */}
                         {showPicker && (

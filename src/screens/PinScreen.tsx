@@ -69,9 +69,10 @@ export const PinScreen: React.FC<PinScreenProps> = ({ mode, onSuccess, onCancelL
                style={styles.backBtn}
                onPress={onCancelLogin}
                activeOpacity={0.7}
-               accessibilityLabel="Regresar"
+               accessibilityLabel="Volver al catálogo"
             >
-               <ChevronLeft size={24} color="#FFFFFF" />
+               <ChevronLeft size={18} color="#FFFFFF" />
+               <Text style={styles.backBtnText}>Volver al catálogo</Text>
             </TouchableOpacity>
          )}
 
@@ -164,15 +165,22 @@ const styles = StyleSheet.create({
       position: 'absolute',
       top: 20,
       left: 20,
-      width: 44,
       height: 44,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      paddingHorizontal: 12,
       borderRadius: 22,
       backgroundColor: 'rgba(255,255,255,0.08)',
       borderWidth: 1,
       borderColor: 'rgba(255,255,255,0.15)',
-      justifyContent: 'center',
-      alignItems: 'center',
       zIndex: 10,
+   },
+   backBtnText: {
+      color: '#F5F5F5',
+      fontSize: 12,
+      fontWeight: '700',
+      letterSpacing: 0.5,
    },
 
    shapeBig: {

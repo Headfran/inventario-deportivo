@@ -11,6 +11,7 @@ import {
    Platform,
    StatusBar,
 } from 'react-native';
+import { ChevronLeft } from 'lucide-react-native';
 import { useAuth } from '../context/AuthContext';
 import { showAlert } from '../utils/alert';
 
@@ -28,7 +29,7 @@ const C = {
    dim: '#5A5A5A',
 };
 
-export const LoginScreen = () => {
+export const LoginScreen = ({ onBackToCatalog }: { onBackToCatalog?: () => void }) => {
    // ---- LÓGICA ORIGINAL (sin cambios) ----
    const [email, setEmail] = useState('');
    const [password, setPassword] = useState('');
@@ -129,6 +130,18 @@ export const LoginScreen = () => {
                   )}
                </TouchableOpacity>
             </View>
+
+            {onBackToCatalog && (
+               <TouchableOpacity
+                  style={styles.backButton}
+                  onPress={onBackToCatalog}
+                  activeOpacity={0.7}
+                  accessibilityLabel="Volver al catálogo"
+               >
+                  <ChevronLeft size={16} color={C.soft} />
+                  <Text style={styles.backButtonText}>Volver al catálogo</Text>
+               </TouchableOpacity>
+            )}
 
             <Text style={styles.footer}>Acceso exclusivo para personal autorizado</Text>
          </Animated.View>
@@ -253,6 +266,25 @@ const styles = StyleSheet.create({
       fontSize: 14,
       fontWeight: '900',
       letterSpacing: 3,
+   },
+
+   backButton: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      alignSelf: 'center',
+      gap: 6,
+      marginTop: 16,
+      paddingVertical: 10,
+      paddingHorizontal: 14,
+      borderWidth: 1,
+      borderColor: C.line,
+      borderRadius: 2,
+   },
+   backButtonText: {
+      color: C.soft,
+      fontSize: 12,
+      fontWeight: '700',
+      letterSpacing: 1,
    },
 
    footer: {

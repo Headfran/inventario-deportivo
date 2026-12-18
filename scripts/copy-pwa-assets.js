@@ -3,7 +3,6 @@ const path = require('path');
 
 const filesToCopy = [
   'manifest.json',
-  'firebase-messaging-sw.js',
   'icon-192.png',
   'icon-512.png',
   'apple-touch-icon.png',

@@ -35,6 +35,7 @@ import {
    voidSale,
    formatDateTime,
    resyncSingleSaleProfit,
+   getEffectiveItemPriceUSD,
 } from '../services/salesHistoryService';
 import { DateRangePickerModal } from '../components/DateRangePickerModal';
 import { showAlert, showConfirm } from '../utils/alert';
@@ -50,6 +51,17 @@ const MAX = 1180;
 const safeFixed = (val: any, decimals: number = 2): string => {
    const num = Number(val);
    return isNaN(num) ? (0).toFixed(decimals) : num.toFixed(decimals);
+};
+
+const getSaleBsAmounts = (sale: Sale): { totalBS: number; totalBSRef: number } => {
+   const eurRate = Number(sale.eurToBsRate) || 0;
+   const totalBS =
+      Number(sale.totalBS) ||
+      (sale.totalBSRef && eurRate > 0 ? Number(sale.totalBSRef) * eurRate : 0);
+   const totalBSRef =
+      Number(sale.totalBSRef) ||
+      (totalBS > 0 && eurRate > 0 ? totalBS / eurRate : 0);
+   return { totalBS, totalBSRef };
 };
 
 const getSaleDate = (createdAt: any): Date => {
@@ -125,6 +137,10 @@ export const SalesHistoryScreen: React.FC<SalesHistoryScreenProps> = ({ isOwner 
 
    const [editingSale, setEditingSale] = useState<Sale | null>(null);
    const [isResyncing, setIsResyncing] = useState(false);
+
+   const selectedSaleBs = selectedSale
+      ? getSaleBsAmounts(selectedSale)
+      : { totalBS: 0, totalBSRef: 0 };
 
    useEffect(() => {
       const unsub = subscribeToSales(setSales, { limit: 1000 });
@@ -218,20 +234,36 @@ export const SalesHistoryScreen: React.FC<SalesHistoryScreenProps> = ({ isOwner 
 
    const handlePrintReceipt = async (sale: Sale) => {
       const itemsHtml = (sale.items || [])
-         .map(
-            (item) => `
+         .map((item) => {
+            const quantity = Number(item.quantity) || 0;
+            const effectiveUnit = getEffectiveItemPriceUSD(item, sale);
+            const effectiveTotal = effectiveUnit * quantity;
+            const unitRef = Number(item.unitPriceBSRef);
+            const totalRef = Number(item.totalBSRef);
+            const refHtml =
+               sale.isFullBsPayment && (unitRef > 0 || totalRef > 0)
+                  ? `<small>Ref. €: ${
+                       unitRef > 0 ? `€${escapeHtml(safeFixed(unitRef))} /u` : ''
+                    }${
+                       unitRef > 0 && totalRef > 0 ? ' · ' : ''
+                    }${
+                       totalRef > 0 ? `€${escapeHtml(safeFixed(totalRef))} total` : ''
+                    }</small><br/>`
+                  : '';
+            return `
             <tr>
               <td style="padding: 6px 0; border-bottom: 1px dashed #ccc;">
                  ${escapeHtml(item.brand)} - ${escapeHtml(item.name)}<br/>
                  <small>Ref: ${escapeHtml(item.productCode || item.productId)} | ${escapeHtml(item.color)} | Talla ${escapeHtml(item.size)}</small><br/>
-                 <small>${escapeHtml(String(item.quantity))} x $${escapeHtml(safeFixed(item.unitPrice))}</small>
+                 <small>${escapeHtml(String(quantity))} x $${escapeHtml(safeFixed(effectiveUnit))}</small><br/>
+                 ${refHtml}
               </td>
               <td style="text-align: right; vertical-align: bottom; border-bottom: 1px dashed #ccc; padding-bottom: 6px;">
-                 $${escapeHtml(safeFixed(item.totalPrice))}
+                 $${escapeHtml(safeFixed(effectiveTotal))}
               </td>
             </tr>
-          `
-         )
+          `;
+         })
          .join('');
 
       const formattedDate = formatDateTime(sale.createdAt, 'long');
@@ -246,10 +278,23 @@ export const SalesHistoryScreen: React.FC<SalesHistoryScreenProps> = ({ isOwner 
           `
          : '';
 
-      const totalBS = Number(sale.totalBS) || 0;
-      const bsHtml = totalBS > 0
-         ? `<tr><td>Equivalente Bs:</td><td class="right">Bs ${escapeHtml(safeFixed(totalBS))}</td></tr>`
+      const { totalBS, totalBSRef } = getSaleBsAmounts(sale);
+      const bsBadgeHtml = sale.isFullBsPayment
+         ? '<div class="center bold" style="margin: 4px 0; padding: 4px; border: 1px solid #4338CA; color: #4338CA;">PAGO TOTAL EN BS (€)</div>'
          : '';
+      const totalRowsHtml =
+         sale.isFullBsPayment && totalBS > 0
+            ? `
+                <tr class="bold" style="font-size: 14px;"><td>TOTAL BS:</td><td class="right">Bs ${escapeHtml(safeFixed(totalBS))}</td></tr>
+                <tr><td>Equivalente €:</td><td class="right">€${escapeHtml(safeFixed(totalBSRef))}</td></tr>
+                <tr><td>Equivalente USD:</td><td class="right">$${escapeHtml(safeFixed(sale.total))}</td></tr>
+              `
+            : `
+                ${totalBS > 0
+                   ? `<tr><td>Equivalente Bs:</td><td class="right">Bs ${escapeHtml(safeFixed(totalBS))}</td></tr>`
+                   : ''}
+                <tr class="bold" style="font-size: 14px;"><td>TOTAL:</td><td class="right">$${escapeHtml(safeFixed(sale.total))}</td></tr>
+              `;
 
       const html = `
           <html>
@@ -269,6 +314,7 @@ export const SalesHistoryScreen: React.FC<SalesHistoryScreenProps> = ({ isOwner 
               <div class="center bold" style="font-size: 14px;">${escapeHtml(STORE_NAME.toUpperCase())}</div>
               <div class="center">Comprobante de Venta</div>
               <div class="center">#${escapeHtml(receiptNumber)}</div>
+              ${bsBadgeHtml}
               <div class="divider"></div>
               <div>Fecha: ${escapeHtml(formattedDate)}</div>
               ${sale.sellerName ? `<div>Vendedor: ${escapeHtml(sale.sellerName)}</div>` : ''}
@@ -283,8 +329,7 @@ export const SalesHistoryScreen: React.FC<SalesHistoryScreenProps> = ({ isOwner 
                   ? `<tr><td>Descuento:</td><td class="right">-$${escapeHtml(safeFixed(sale.discount))}</td></tr>`
                   : ''
                 }
-                ${bsHtml}
-                <tr class="bold" style="font-size: 14px;"><td>TOTAL:</td><td class="right">$${escapeHtml(safeFixed(sale.total))}</td></tr>
+                ${totalRowsHtml}
                 <tr><td>Método:</td><td class="right">${escapeHtml((sale.paymentMethod || '').replace('_', ' ').toUpperCase())}</td></tr>
               </table>
               <div class="divider"></div>
@@ -313,18 +358,37 @@ export const SalesHistoryScreen: React.FC<SalesHistoryScreenProps> = ({ isOwner 
       message += `*Recibo:* #${sale.receiptNumber}\n`;
       message += `*Fecha:* ${formattedDate}\n`;
       if (sale.customerName) message += `*Cliente:* ${sale.customerName}\n`;
+      if (sale.isFullBsPayment) message += `*PAGO TOTAL EN BS (€)*\n`;
       message += `----------------------------\n`;
 
       (sale.items || []).forEach((item) => {
-         message += `• *${item.brand} - ${item.name}*\n  Ref: ${item.productCode || item.productId}\n  ${item.color}, Talla ${item.size}\n  Cant: ${item.quantity} x $${safeFixed(item.unitPrice)} = *$${safeFixed(item.totalPrice)}*\n\n`;
+         const quantity = Number(item.quantity) || 0;
+         const effectiveUnit = getEffectiveItemPriceUSD(item, sale);
+         const effectiveTotal = effectiveUnit * quantity;
+         const unitRef = Number(item.unitPriceBSRef);
+         const totalRef = Number(item.totalBSRef);
+         message += `• *${item.brand} - ${item.name}*\n  Ref: ${item.productCode || item.productId}\n  ${item.color}, Talla ${item.size}\n  Cant: ${quantity} x $${safeFixed(effectiveUnit)} = *$${safeFixed(effectiveTotal)}*\n`;
+         if (sale.isFullBsPayment && (unitRef > 0 || totalRef > 0)) {
+            message += `  Ref. €:${unitRef > 0 ? ` €${safeFixed(unitRef)} /u` : ''}${
+               unitRef > 0 && totalRef > 0 ? ' ·' : ''
+            }${totalRef > 0 ? ` €${safeFixed(totalRef)} total` : ''}\n`;
+         }
+         message += `\n`;
       });
 
+      const { totalBS, totalBSRef } = getSaleBsAmounts(sale);
       message += `----------------------------\n`;
       if (Number(sale.discount) > 0) message += `*Descuento:* -$${safeFixed(sale.discount)}\n`;
       if (sale.notes && sale.notes.trim().length > 0) {
          message += `📝 *Notas:* ${sale.notes.trim()}\n`;
       }
-      message += `*TOTAL CANCELADO:* *$${safeFixed(sale.total)}*\n`;
+      if (sale.isFullBsPayment && totalBS > 0) {
+         message += `*TOTAL BS:* *Bs ${safeFixed(totalBS)}*\n`;
+         message += `*TOTAL € (ref):* *€${safeFixed(totalBSRef)}*\n`;
+         message += `*TOTAL USD equivalente:* *$${safeFixed(sale.total)}*\n`;
+      } else {
+         message += `*TOTAL CANCELADO:* *$${safeFixed(sale.total)}*\n`;
+      }
       message += `*Método de Pago:* ${(sale.paymentMethod || '').replace('_', ' ').toUpperCase()}\n\n`;
       message += `¡Gracias por elegirnos! 🛍️`;
 
@@ -646,6 +710,13 @@ export const SalesHistoryScreen: React.FC<SalesHistoryScreenProps> = ({ isOwner 
                               <Text style={styles.notesBadgeText} numberOfLines={1}>NOTAS</Text>
                            </View>
                         )}
+                        {item.isFullBsPayment && (
+                           <View style={styles.bsBadge}>
+                              <Text style={styles.bsBadgeText} numberOfLines={1}>
+                                 PAGO TOTAL EN BS (€)
+                              </Text>
+                           </View>
+                        )}
                         <View style={styles.paymentTag}>
                            <Text style={styles.paymentTagText} numberOfLines={1}>
                               {(item.paymentMethod || '').replace('_', ' ').toUpperCase()}
@@ -708,6 +779,12 @@ export const SalesHistoryScreen: React.FC<SalesHistoryScreenProps> = ({ isOwner 
                               </Text>
                            </View>
 
+                           {selectedSale.isFullBsPayment && (
+                              <View style={[styles.bsBadge, styles.bsBadgeTicket]}>
+                                 <Text style={styles.bsBadgeText}>PAGO TOTAL EN BS (€)</Text>
+                              </View>
+                           )}
+
                            {(selectedSale.sellerName || selectedSale.customerName) && (
                               <>
                                  <View style={styles.divider} />
@@ -739,27 +816,43 @@ export const SalesHistoryScreen: React.FC<SalesHistoryScreenProps> = ({ isOwner 
                               Detalle de Artículos ({selectedSale.items.length}):
                            </Text>
 
-                           {(selectedSale.items || []).map((item, idx) => (
-                              <View key={idx} style={styles.itemRow}>
-                                 <View style={{ flex: 1, minWidth: 0 }}>
-                                    <Text style={styles.itemName} numberOfLines={2}>
-                                       {item.brand} - {item.name}
-                                    </Text>
-                                    <Text style={styles.itemSpec} numberOfLines={1}>
-                                       Ref: {item.productCode || item.productId}
-                                    </Text>
-                                    <Text style={styles.itemSpec} numberOfLines={1}>
-                                       {item.color} • Talla: {item.size}
-                                    </Text>
-                                    <Text style={styles.itemSpec} numberOfLines={1}>
-                                       {item.quantity} x ${safeFixed(item.unitPrice)}
+                           {(selectedSale.items || []).map((item, idx) => {
+                              const quantity = Number(item.quantity) || 0;
+                              const effectiveUnit = getEffectiveItemPriceUSD(item, selectedSale);
+                              const effectiveTotal = effectiveUnit * quantity;
+                              const unitRef = Number(item.unitPriceBSRef);
+                              const totalRef = Number(item.totalBSRef);
+                              const hasRef =
+                                 selectedSale.isFullBsPayment && (unitRef > 0 || totalRef > 0);
+                              return (
+                                 <View key={idx} style={styles.itemRow}>
+                                    <View style={{ flex: 1, minWidth: 0 }}>
+                                       <Text style={styles.itemName} numberOfLines={2}>
+                                          {item.brand} - {item.name}
+                                       </Text>
+                                       <Text style={styles.itemSpec} numberOfLines={1}>
+                                          Ref: {item.productCode || item.productId}
+                                       </Text>
+                                       <Text style={styles.itemSpec} numberOfLines={1}>
+                                          {item.color} • Talla: {item.size}
+                                       </Text>
+                                       <Text style={styles.itemSpec} numberOfLines={1}>
+                                          {quantity} x ${safeFixed(effectiveUnit)}
+                                       </Text>
+                                       {hasRef && (
+                                          <Text style={styles.itemRef} numberOfLines={1}>
+                                             {unitRef > 0 ? `€${safeFixed(unitRef)} ref/u` : ''}
+                                             {unitRef > 0 && totalRef > 0 ? ' · ' : ''}
+                                             {totalRef > 0 ? `€${safeFixed(totalRef)} ref` : ''}
+                                          </Text>
+                                       )}
+                                    </View>
+                                    <Text style={styles.itemSubtotal} numberOfLines={1}>
+                                       ${safeFixed(effectiveTotal)}
                                     </Text>
                                  </View>
-                                 <Text style={styles.itemSubtotal} numberOfLines={1}>
-                                    ${safeFixed(item.totalPrice)}
-                                 </Text>
-                              </View>
-                           ))}
+                              );
+                           })}
 
                            <View style={styles.divider} />
 
@@ -784,12 +877,26 @@ export const SalesHistoryScreen: React.FC<SalesHistoryScreenProps> = ({ isOwner 
 
                            <View style={styles.totalRow}>
                               <Text style={styles.totalLabel} numberOfLines={1}>TOTAL:</Text>
-                              <Text style={styles.totalValue} numberOfLines={1}>
-                                 ${safeFixed(selectedSale.total)}
-                              </Text>
+                              {selectedSale.isFullBsPayment && selectedSaleBs.totalBS > 0 ? (
+                                 <View style={{ alignItems: 'flex-end' }}>
+                                    <Text style={styles.totalValue} numberOfLines={1}>
+                                       Bs {safeFixed(selectedSaleBs.totalBS)}
+                                    </Text>
+                                    <Text style={styles.totalSub} numberOfLines={1}>
+                                       {selectedSaleBs.totalBSRef > 0
+                                          ? `€${safeFixed(selectedSaleBs.totalBSRef)} · `
+                                          : ''}
+                                       ≈ ${safeFixed(selectedSale.total)} USD
+                                    </Text>
+                                 </View>
+                              ) : (
+                                 <Text style={styles.totalValue} numberOfLines={1}>
+                                    ${safeFixed(selectedSale.total)}
+                                 </Text>
+                              )}
                            </View>
 
-                           {(selectedSale.eurToBsRate || selectedSale.usdToBsRate || selectedSale.totalBS) && (
+                           {(selectedSale.eurToBsRate || selectedSale.usdToBsRate || selectedSaleBs.totalBS > 0) && (
                               <View style={styles.ratesBox}>
                                  <Text style={styles.ratesBoxTitle}>Tasas aplicadas</Text>
                                  {Number(selectedSale.eurToBsRate) > 0 && (
@@ -804,18 +911,18 @@ export const SalesHistoryScreen: React.FC<SalesHistoryScreenProps> = ({ isOwner 
                                        <Text style={styles.ratesValue}>{safeFixed(selectedSale.usdToBsRate, 4)}</Text>
                                     </View>
                                  )}
-                                 {Number(selectedSale.totalBS) > 0 && (
+                                 {selectedSaleBs.totalBS > 0 && (
                                     <View style={styles.ratesRow}>
                                        <Text style={styles.ratesLabel}>Total Bs:</Text>
                                        <Text style={[styles.ratesValue, { color: '#7C3AED' }]}>
-                                          Bs {safeFixed(selectedSale.totalBS)}
+                                          Bs {safeFixed(selectedSaleBs.totalBS)}
                                        </Text>
                                     </View>
                                  )}
-                                 {Number(selectedSale.totalBSRef) > 0 && (
+                                 {selectedSaleBs.totalBSRef > 0 && (
                                     <View style={styles.ratesRow}>
                                        <Text style={styles.ratesLabel}>Ref. €:</Text>
-                                       <Text style={styles.ratesValue}>€{safeFixed(selectedSale.totalBSRef)}</Text>
+                                       <Text style={styles.ratesValue}>€{safeFixed(selectedSaleBs.totalBSRef)}</Text>
                                     </View>
                                  )}
                               </View>
@@ -1209,6 +1316,19 @@ const styles = StyleSheet.create({
    },
    statusPillEditedText: { fontSize: 9, fontWeight: '800', color: '#B45309', letterSpacing: 0.5 },
 
+   bsBadge: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+      borderRadius: 999,
+      borderWidth: 1,
+      borderColor: '#C7D2FE',
+      backgroundColor: '#EEF2FF',
+   },
+   bsBadgeText: { fontSize: 9, fontWeight: '800', color: '#4338CA', letterSpacing: 0.4 },
+   bsBadgeTicket: { alignSelf: 'center', marginTop: 8, marginBottom: 6 },
+
    saleDetailsDivider: { height: 1, backgroundColor: T.line, marginVertical: 12 },
    saleMetaRow: {
       flexDirection: 'row',
@@ -1332,6 +1452,7 @@ const styles = StyleSheet.create({
    itemRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 10 },
    itemName: { fontSize: 14, fontWeight: '700', color: T.ink },
    itemSpec: { fontSize: 12, color: T.inkMute },
+   itemRef: { fontSize: 11, color: '#4338CA', fontWeight: '700' },
    itemSubtotal: { fontSize: 14, fontWeight: '800', color: T.ink },
 
    notesBlock: {
@@ -1373,6 +1494,7 @@ const styles = StyleSheet.create({
       fontWeight: '800',
       color: T.ink,
    },
+   totalSub: { fontSize: 12, fontWeight: '700', color: T.inkSoft, marginTop: 2 },
 
    ratesBox: {
       marginTop: 10,

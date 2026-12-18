@@ -35,6 +35,10 @@ export interface SaleItem {
   purchasePrice?: number;
   unitPriceBSRef?: number;
   totalBSRef?: number;
+  /** Precio unitario real en USD cuando la venta se cobra en Bs a tasa €. */
+  effectiveUnitPriceUSD?: number;
+  /** Total real de la línea en USD cuando la venta se cobra en Bs a tasa €. */
+  effectiveTotalUSD?: number;
 }
 
 export interface SaleEditEntry {
@@ -109,6 +113,54 @@ export const formatDateTime = (dateVal: any, style: 'short' | 'long' = 'short'):
   return `${day}/${month}/${year} ${hoursStr}:${minutes} ${ampm}`;
 };
 
+const toOptionalNumber = (value: any): number | undefined => {
+  if (value === undefined || value === null || value === '') return undefined;
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? numeric : undefined;
+};
+
+// ==========================================
+// Precio efectivo real por línea
+// ==========================================
+/**
+ * Precio unitario realmente cobrado en USD.
+ *
+ * En una venta "Pago total en Bs (€)" el precio de lista USD puede diferir del
+ * precio € de referencia. El ingreso real es el equivalente USD del precio €:
+ *   - usa `effectiveUnitPriceUSD` si está congelado en la venta;
+ *   - si no existe (ventas históricas), reconstruye con `unitPriceBSRef` y tasas;
+ *   - en cualquier otro caso, usa el precio USD de lista.
+ */
+export const getEffectiveItemPriceUSD = (
+  item: SaleItem | any,
+  sale: Partial<Sale> | any
+): number => {
+  if (sale?.isFullBsPayment) {
+    if (
+      typeof item?.effectiveUnitPriceUSD === 'number' &&
+      Number.isFinite(item.effectiveUnitPriceUSD)
+    ) {
+      return item.effectiveUnitPriceUSD;
+    }
+
+    const bsRef = Number(item?.unitPriceBSRef);
+    const eurRate = Number(sale?.eurToBsRate);
+    const usdRate = Number(sale?.usdToBsRate);
+    if (
+      Number.isFinite(bsRef) &&
+      bsRef > 0 &&
+      Number.isFinite(eurRate) &&
+      eurRate > 0 &&
+      Number.isFinite(usdRate) &&
+      usdRate > 0
+    ) {
+      return (bsRef * eurRate) / usdRate;
+    }
+  }
+
+  return Number(item?.unitPrice) || 0;
+};
+
 // ==========================================
 // Normalizador compartido (una sola fuente de verdad)
 // ==========================================
@@ -128,6 +180,8 @@ const normalizeSaleDoc = (docSnap: DocumentSnapshot<DocumentData>): Sale => {
     purchasePrice: item.purchasePrice !== undefined ? Number(item.purchasePrice) : undefined,
     unitPriceBSRef: item.unitPriceBSRef,
     totalBSRef: item.totalBSRef,
+    effectiveUnitPriceUSD: toOptionalNumber(item.effectiveUnitPriceUSD),
+    effectiveTotalUSD: toOptionalNumber(item.effectiveTotalUSD),
   }));
 
   const normalizedHistory: SaleEditEntry[] = (data.editHistory || []).map((h: any) => ({
@@ -585,14 +639,63 @@ export const editSale = async (params: EditSaleParams): Promise<void> => {
     if (hasNewUsdRate && effectiveUsdRate > 0) rateFields.usdToBsRate = effectiveUsdRate;
 
     // Recalcular el equivalente en Bs con las tasas vigentes de la edición.
-    if (effectiveUsdRate > 0) {
-      const totalBS = roundMoney(newTotal * effectiveUsdRate);
-      rateFields.totalBS = totalBS;
-      if (effectiveEurRate > 0) {
+    const isFullBsPayment = Boolean(existingData.isFullBsPayment || sale.isFullBsPayment);
+    let bsBaseRecalculated = false;
+    let itemsForWrite = newItems;
+
+    if (isFullBsPayment && effectiveEurRate > 0) {
+      // Una venta "Pago total en Bs (€)" tiene su base real en los precios € de
+      // referencia de los ítems. Si están disponibles, no se debe reemplazar por
+      // newTotal * usdToBsRate (perdería el monto realmente cobrado en Bs/Euro).
+      const refs = newItems.map((item) => Number(item.unitPriceBSRef));
+      const refsAreValid =
+        refs.length > 0 &&
+        refs.every((ref) => Number.isFinite(ref) && ref >= 0) &&
+        refs.some((ref) => ref > 0);
+
+      if (refsAreValid) {
+        const subtotalBSRef = newItems.reduce(
+          (sum, item, index) => sum + refs[index] * (Number(item.quantity) || 0),
+          0
+        );
+        const discountBS =
+          effectiveUsdRate > 0 ? roundMoney(newDiscount * effectiveUsdRate) : 0;
+        const totalBS = roundMoney(
+          Math.max(0, subtotalBSRef * effectiveEurRate - discountBS)
+        );
+        rateFields.totalBS = totalBS;
         rateFields.totalBSRef = roundMoney(totalBS / effectiveEurRate);
+        bsBaseRecalculated = true;
+
+        // Mantener el precio efectivo de cada línea alineado con las tasas de
+        // la edición (el helper lo prioriza sobre la reconstrucción por tasas).
+        if (effectiveUsdRate > 0) {
+          itemsForWrite = newItems.map((item, index) => {
+            const quantity = Number(item.quantity) || 0;
+            const effectiveUnitUSD = roundMoney(
+              (refs[index] * effectiveEurRate) / effectiveUsdRate
+            );
+            return {
+              ...item,
+              effectiveUnitPriceUSD: effectiveUnitUSD,
+              effectiveTotalUSD: roundMoney(effectiveUnitUSD * quantity),
+              totalBSRef: roundMoney(refs[index] * quantity),
+            };
+          });
+        }
       }
-    } else if (effectiveEurRate > 0 && Number(existingData.totalBSRef) > 0) {
-      rateFields.totalBS = roundMoney(Number(existingData.totalBSRef) * effectiveEurRate);
+    }
+
+    if (!bsBaseRecalculated) {
+      if (effectiveUsdRate > 0) {
+        const totalBS = roundMoney(newTotal * effectiveUsdRate);
+        rateFields.totalBS = totalBS;
+        if (effectiveEurRate > 0) {
+          rateFields.totalBSRef = roundMoney(totalBS / effectiveEurRate);
+        }
+      } else if (effectiveEurRate > 0 && Number(existingData.totalBSRef) > 0) {
+        rateFields.totalBS = roundMoney(Number(existingData.totalBSRef) * effectiveEurRate);
+      }
     }
 
     const sellerFields: Record<string, string> = {};
@@ -613,7 +716,7 @@ export const editSale = async (params: EditSaleParams): Promise<void> => {
     };
 
     transaction.update(saleRef, {
-      items: newItems,
+      items: itemsForWrite,
       subtotal: newSubtotal,
       discount: newDiscount,
       total: newTotal,
@@ -639,7 +742,8 @@ export const calculateSaleProfit = (sale: Sale): { profit: number; determined: b
       determined = false;
       return;
     }
-    profit += (item.unitPrice - item.purchasePrice) * item.quantity;
+    const unitPrice = getEffectiveItemPriceUSD(item, sale);
+    profit += (unitPrice - item.purchasePrice) * item.quantity;
   });
 
   if (sale.discount && sale.discount !== 0) {
@@ -785,7 +889,7 @@ export const resyncSingleSaleProfit = async (
       }
 
       const quantity = Number(item.quantity) || 0;
-      const unitPrice = Number(item.unitPrice) || 0;
+      const unitPrice = getEffectiveItemPriceUSD(item, saleData);
       grossProfit += (unitPrice - purchasePrice) * quantity;
     });
 

@@ -84,7 +84,7 @@ const PRESET_COLORS = [
 ];
 
 const PRESET_SIZES_CLOTHING = ['S', 'M', 'L', 'XL', '2XL', '3XL', '4XL', '5XL'];
-const PRESET_SIZES_SHOES = ['36', '37', '38', '39', '40', '41', '42', '43', '44', '45'];
+const PRESET_SIZES_SHOES = ['36', '37', '38', '39', '40', '41', '42', '43', '44', '45', '46'];
 
 // Función inteligente para calcular luminancia y saber si un color es claro u oscuro
 const isLightColor = (hexColor: string): boolean => {
