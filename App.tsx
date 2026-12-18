@@ -499,13 +499,14 @@ const MainApp = () => {
                )}
                {safeActiveTab === 'layaways' && (
                   <LayawayScreen
+                     products={products}
                      sellers={sellers}
                      currentSellerName={user?.email || 'Vendedor'}
                      currentSellerId={user?.uid}
                   />
                )}
                {safeActiveTab === 'history' && <SalesHistoryScreen isOwner={isOwner} />}
-               {safeActiveTab === 'sellers' && isOwner && <SellerPerformanceScreen />}
+               {safeActiveTab === 'sellers' && isOwner && <SellerPerformanceScreen products={products} />}
                {safeActiveTab === 'analytics' && isOwner && <AnalyticsDashboardScreen catalog={products} />}
             </View>
          </Suspense>

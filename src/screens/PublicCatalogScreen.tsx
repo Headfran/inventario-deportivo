@@ -302,36 +302,18 @@ export const PublicCatalogScreen: React.FC<Props> = ({ onOpenStaffAccess, logoUr
       });
    }, []);
 
-   // Efecto 1: revalidación en segundo plano. El caché ya se pintó en el primer render.
+   // Efecto 1: solo arranque en frío (sin caché). Si hay caché, el onSnapshot
+   // del efecto 2 es la única fuente que dispara el delta, evitando duplicados.
    useEffect(() => {
-      let cancelled = false;
-      const cachedProducts = initialCatalogRef.current;
-      const localVersion = readPublicCatalogVersion();
+      if (initialCatalogRef.current.length > 0) return;
 
+      let cancelled = false;
       (async () => {
          try {
             const serverVersion = await getCatalogVersion(true);
             if (cancelled) return;
 
-            // Sin cambios: no se toca el estado ni se vuelve a serializar localStorage.
-            if (cachedProducts.length > 0 && localVersion > 0 && serverVersion <= localVersion) {
-               return;
-            }
-
-            let finalProducts: Product[] = [];
-
-            if (localVersion > 0 && cachedProducts.length > 0) {
-               try {
-                  const { updated, deletedIds } = await fetchProductsDelta(localVersion);
-                  finalProducts = mergeProducts(cachedProducts, updated, deletedIds);
-               } catch (err) {
-                  console.warn('Delta falló, forzando recarga total:', err);
-                  finalProducts = await fetchPublicProducts({ fromServer: true });
-               }
-            } else {
-               finalProducts = await fetchPublicProducts({ fromServer: true });
-            }
-
+            const finalProducts = await fetchPublicProducts({ fromServer: true });
             if (cancelled) return;
 
             const safeProducts = toPublicProducts(finalProducts);
@@ -346,7 +328,7 @@ export const PublicCatalogScreen: React.FC<Props> = ({ onOpenStaffAccess, logoUr
       })();
 
       return () => { cancelled = true; };
-   }, [mergeProducts]);
+   }, []);
 
    // Efecto 2: Escucha en vivo
    useEffect(() => {

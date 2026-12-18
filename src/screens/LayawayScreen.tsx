@@ -41,7 +41,6 @@ import {
 import { getSaleById } from '../services/salesHistoryService';
 import { Product } from '../types/inventory';
 import { Sale, Seller } from '../types/sale';
-import { subscribeToProducts } from '../services/productService';
 import { SaleReceiptModal } from '../components/SaleReceiptModal';
 import { openExternalLink } from '../utils/htmlUtils';
 import { roundMoney } from '../utils/pricingUtils';
@@ -116,12 +115,14 @@ const P = ({ style, ...rest }: any) => (
 );
 
 interface Props {
+   products: Product[];
    sellers: Seller[];
    currentSellerName?: string;
    currentSellerId?: string;
 }
 
 export const LayawayScreen: React.FC<Props> = ({
+   products,
    sellers,
    currentSellerName = 'Vendedor Principal',
    currentSellerId = 'v1',
@@ -130,7 +131,6 @@ export const LayawayScreen: React.FC<Props> = ({
    const wide = width >= 1000;
 
    const [layaways, setLayaways] = useState<Layaway[]>([]);
-   const [products, setProducts] = useState<Product[]>([]);
    const [searchQuery, setSearchQuery] = useState('');
    const [statusFilter, setStatusFilter] = useState<string>('active');
 
@@ -165,11 +165,7 @@ export const LayawayScreen: React.FC<Props> = ({
 
    useEffect(() => {
       const unsubL = subscribeToLayaways(setLayaways);
-      const unsubP = subscribeToProducts(setProducts);
-      return () => {
-         unsubL();
-         unsubP();
-      };
+      return () => unsubL();
    }, []);
 
    const filteredLayaways = layaways.filter((layaway) => {

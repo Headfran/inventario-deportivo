@@ -25,7 +25,6 @@ import {
 } from 'lucide-react-native';
 import { Sale, subscribeToSales, calculateSaleProfit, getEffectiveItemPriceUSD } from '../services/salesHistoryService';
 import { Product } from '../types/inventory';
-import { subscribeToProducts } from '../services/productService';
 import { Layaway, subscribeToLayaways } from '../services/layawayService';
 import {
    SellerMetrics,
@@ -86,13 +85,16 @@ const P = ({ style, ...rest }: any) => (
    <Pressable {...rest} style={({ pressed }: any) => [style, pressed && styles.pressed]} />
 );
 
-export const SellerPerformanceScreen: React.FC = () => {
+interface Props {
+   products: Product[];
+}
+
+export const SellerPerformanceScreen: React.FC<Props> = ({ products }) => {
    const { width } = useWindowDimensions();
    const mobile = width < 600;
 
    const [sales, setSales] = useState<Sale[]>([]);
    const [layaways, setLayaways] = useState<Layaway[]>([]);
-   const [products, setProducts] = useState<Product[]>([]);
    const [selectedPeriod, setSelectedPeriod] = useState<TimePeriod>('month');
 
    const [selectedSeller, setSelectedSeller] = useState<SellerMetrics | null>(null);
@@ -108,11 +110,6 @@ export const SellerPerformanceScreen: React.FC = () => {
          unsubS();
          unsubL();
       };
-   }, []);
-
-   useEffect(() => {
-      const unsubProducts = subscribeToProducts(setProducts);
-      return () => unsubProducts();
    }, []);
 
    const sellersData = computeSellerPerformance(
