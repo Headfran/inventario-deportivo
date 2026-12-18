@@ -41,3 +41,5 @@ yarn-error.*
 /android
 
 SYSTEM_AUDIT.md
+
+.wrangler
